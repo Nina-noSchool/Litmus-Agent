@@ -1,8 +1,11 @@
-"""离线脚本化演示：不需要 API key 就能看完整 agent 循环。
+"""离线脚本化演示：不需要 API key 就能看**状态机驱动**的完整任务（T1.3）。
 
-用 ScriptedLLM 把一个脚本化任务跑过真实的 Agent 循环，于是"思考 ->
-工具调用 -> 观察"这一轮会像面对真实模型那样呈现出来。适用于演示、
-截图，以及作为循环的冒烟测试。
+与上游的差别：不再是"一条消息跑到底"，而是 TaskRunner 按状态切片——
+PLAN 出计划 → LOCATE 定位 → EDIT 写码 → TEST 跑测 → VERIFY 裁决 →
+DONE，每条转移先落事件流（临时目录里可翻 JSONL 账本）。
+
+适用于演示、截图，以及作为"状态机 + 事件流 + 上游循环"三件套的
+端到端冒烟测试。
 """
 
 import tempfile
@@ -11,10 +14,12 @@ from pathlib import Path
 from rich.console import Console
 from rich.markdown import Markdown
 from rich.panel import Panel
+from rich.table import Table
 
 from .agent import Agent
-from .cli import _brief
+from .events import StateStore
 from .llm import LLMResponse, ToolCall
+from .taskrunner import TaskRunner
 
 console = Console()
 
@@ -52,7 +57,7 @@ _TASK = (
 )
 
 
-# _script: 编排一段演示用剧本：写文件、加测试、跑测试
+# _script: 按状态切片的演示剧本——每个状态一次 chat（带工具的回合后跟纯文本收尾回合）
 def _script(workdir: Path) -> list[LLMResponse]:
     fib_py = (
         "def fib(n):\n"
@@ -72,34 +77,44 @@ def _script(workdir: Path) -> list[LLMResponse]:
         "    assert fib(10) == 55\n"
     )
     return [
-        LLMResponse(
-            content="I'll write fib.py with an iterative implementation.",
-            tool_calls=[ToolCall(id="c1", name="write_file", arguments={"file_path": str(workdir / "fib.py"), "content": fib_py})],
-        ),
-        LLMResponse(
-            content="Now the test file covering the base cases and fib(10).",
-            tool_calls=[ToolCall(id="c2", name="write_file", arguments={"file_path": str(workdir / "test_fib.py"), "content": test_py})],
-        ),
-        LLMResponse(
-            content="Running the tests.",
-            tool_calls=[ToolCall(id="c3", name="bash", arguments={"command": f"cd {workdir} && python -m pytest test_fib.py -q"})],
-        ),
-        LLMResponse(
-            content="All three assertions pass. `fib` is iterative, and the test covers the base cases plus fib(10) == 55."
-        ),
+        # PLAN：纯文本计划（循环唯一正常出口）
+        LLMResponse(content="Plan: create fib.py with an iterative implementation, "
+                            "add a pytest file covering base cases and fib(10), then run it."),
+        # LOCATE：看一眼工作目录（bash 工具）
+        LLMResponse(content="Let me look at the working directory first.",
+                    tool_calls=[ToolCall(id="c1", name="bash", arguments={"command": f"ls -la {workdir}"})]),
+        LLMResponse(content="The directory is empty — nothing to locate; I will create both files."),
+        # EDIT：两个写文件调用进并行批（FILE_MUTATION_LOCK 保证互斥）
+        LLMResponse(content="Writing fib.py and its tests.",
+                    tool_calls=[
+                        ToolCall(id="c2", name="write_file", arguments={"file_path": str(workdir / "fib.py"), "content": fib_py}),
+                        ToolCall(id="c3", name="write_file", arguments={"file_path": str(workdir / "test_fib.py"), "content": test_py}),
+                    ]),
+        LLMResponse(content="Both files are in place."),
+        # TEST：跑测试
+        LLMResponse(content="Running the tests.",
+                    tool_calls=[ToolCall(id="c4", name="bash", arguments={"command": f"cd {workdir} && python -m pytest test_fib.py -q"})]),
+        LLMResponse(content="All three assertions pass. `fib` is iterative, and the test covers the base cases plus fib(10) == 55."),
     ]
 
 
-# run_demo: 在临时目录用脚本化 LLM 跑完整 agent 循环并打印结果
+# run_demo: 状态机驱动跑完整个假任务，并打印事件流账本
 def run_demo() -> int:
     workdir = Path(tempfile.mkdtemp(prefix="litmus-demo-"))
     agent = Agent(llm=ScriptedLLM(_script(workdir)))
+    store = StateStore(workdir / "events")
 
-    console.print(Panel.fit(f"[bold]{_TASK}[/]", title="litmus demo (offline)"))
-    result = agent.chat(
-        _TASK,
-        on_tool=lambda name, args: console.print(f"[cyan]tool:[/] {name} {_brief(args)}"),
-    )
+    console.print(Panel.fit(f"[bold]{_TASK}[/]", title="litmus demo (offline, state-machine driven)"))
+    runner = TaskRunner(agent, store, task_id="demo-task")
+    result = runner.run(_TASK)
+
     console.print(Panel.fit(Markdown(result), title="final"))
+    table = Table(title="event stream (transitions)", show_lines=False)
+    table.add_column("seq", justify="right")
+    table.add_column("action")
+    table.add_column("state", justify="center")
+    for event in store.replay("demo-task"):
+        table.add_row(str(event.seq), event.action, event.state or "-")
+    console.print(table)
     console.print(f"[dim]workspace kept at {workdir}[/]")
     return 0
