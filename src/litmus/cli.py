@@ -1,0 +1,440 @@
+"""交互式 REPL——面向用户的终端界面。"""
+
+import argparse
+import os
+import sys
+
+from prompt_toolkit import prompt as pt_prompt
+from prompt_toolkit.history import FileHistory
+from prompt_toolkit.key_binding import KeyBindings
+from rich.console import Console
+from rich.markdown import Markdown
+from rich.panel import Panel
+
+from . import __version__
+from .agent import Agent
+from .config import Config
+from .hooks import load_hooks
+from .llm import LLM, LiteLLM
+from .mcp import load_mcp_tools
+from .permissions import DEFAULT_STORE, Permission
+from .session import list_sessions, load_session, save_session
+from .tools import ALL_TOOLS
+
+console = Console()
+err_console = Console(stderr=True)
+
+
+# _parse_args: 解析命令行参数，返回 argparse 的结果
+def _parse_args():
+    p = argparse.ArgumentParser(
+        prog="litmus",
+        description="Minimal AI coding agent. Works with any OpenAI-compatible LLM.",
+    )
+    p.add_argument("-m", "--model", help="Model name (default: $litmus_MODEL or gpt-5.5)")
+    p.add_argument("--base-url", help="API base URL (default: $OPENAI_BASE_URL)")
+    p.add_argument("--api-key", help="API key (default: $OPENAI_API_KEY)")
+    p.add_argument("-p", "--prompt", help="One-shot prompt (non-interactive mode)")
+    p.add_argument("--yes", action="store_true", help="Auto-approve every tool call (for scripts and CI)")
+    p.add_argument("--demo", action="store_true", help="Run the offline scripted demo (no API key needed)")
+    p.add_argument("-r", "--resume", metavar="ID", help="Resume a saved session")
+    p.add_argument("-v", "--version", action="version", version=f"%(prog)s {__version__}")
+    return p.parse_args()
+
+
+# main: 程序入口，解析参数、装配 agent，并按模式分发到一次性/REPL/演示
+def main():
+    # 解析命令行参数（模型、key、模式开关等）
+    args = _parse_args()
+
+    # 演示模式优先：离线跑一遍脚本化演示，直接退出（无需 API key）
+    if args.demo:
+        from .demo import run_demo
+        raise SystemExit(run_demo())
+
+    # 从环境变量构建配置：OPENAI_API_KEY / litmus_MODEL / OPENAI_BASE_URL 等
+    config = Config.from_env()
+
+    # 命令行参数覆盖环境变量（显式传入的优先级最高）
+    if args.model:
+        config.model = args.model
+    if args.base_url:
+        config.base_url = args.base_url
+    if args.api_key:
+        config.api_key = args.api_key
+
+    # 校验 key：三种 provider 的来源都没有 key 就提示并退出
+    if not config.api_key:
+        console.print("[red bold]No API key found.[/]")
+        console.print(
+            "Set one of: OPENAI_API_KEY, DEEPSEEK_API_KEY, or litmus_API_KEY\n"
+            "\nExamples:\n"
+            "  # OpenAI\n"
+            "  export OPENAI_API_KEY=sk-...\n"
+            "\n"
+            "  # DeepSeek\n"
+            "  export OPENAI_API_KEY=sk-... OPENAI_BASE_URL=https://api.deepseek.com\n"
+            "\n"
+            "  # Ollama (local)\n"
+            "  export OPENAI_API_KEY=ollama OPENAI_BASE_URL=http://localhost:11434/v1 litmus_MODEL=qwen2.5-coder\n"
+        )
+        sys.exit(1)
+
+    # 按 provider 选择底层模型封装：litellm 用其适配层，否则用默认 LLM（OpenAI 兼容）
+    llm_cls = LiteLLM if config.provider == "litellm" else LLM
+    # 构造模型客户端：携带模型名、key、地址、采样参数
+    llm = llm_cls(
+        model=config.model,
+        api_key=config.api_key,
+        base_url=config.base_url,
+        temperature=config.temperature,
+        max_tokens=config.max_tokens,
+    )
+    # 授权层：REPL 里逐个询问；一次性模式直接拒绝；--yes 全部跳过
+    if args.yes:
+        permission = Permission(allow_all=True)
+    elif args.prompt:
+        permission = Permission()
+    else:
+        permission = Permission(ask=_ask_permission, persist_path=DEFAULT_STORE)
+    # 组装最终的 agent：注入模型、全部工具 + MCP 工具、上下文上限、授权层与 hooks
+    agent = Agent(
+        llm=llm,
+        tools=[*ALL_TOOLS, *load_mcp_tools()],
+        max_context_tokens=config.max_context_tokens,
+        permission=permission,
+        hooks=load_hooks(),
+    )
+
+    # 恢复已保存的会话：把上次的 messages 与模型塞回 agent，实现续聊
+    if args.resume:
+        loaded = load_session(args.resume)
+        if loaded:
+            agent.messages, loaded_model = loaded
+            # 未被命令行覆盖时，从会话里恢复模型
+            if not args.model:
+                agent.llm.model = loaded_model
+                config.model = loaded_model
+            console.print(f"[green]Resumed session: {args.resume} (model: {agent.llm.model})[/green]")
+        else:
+            # 指定的会话 id 不存在：报错并退出
+            console.print(f"[red]Session '{args.resume}' not found.[/red]")
+            sys.exit(1)
+
+    # 一次性模式（-p）：直接带着提示词跑完就返回，不再进入 REPL
+    if args.prompt:
+        _run_once(agent, args.prompt)
+        return
+
+    # 交互式 REPL：默认路径，进入循环与用户持续对话
+    _repl(agent, config)
+
+
+# _ask_permission: 在 REPL 里向用户询问工具授权，返回 once/always/deny
+def _ask_permission(tool_name: str, arguments: dict) -> str:
+    """REPL 授权提示。除了明确的 yes，其它一律当作拒绝。"""
+    console.print(f"\n[bold yellow]permission requested:[/] [cyan]{tool_name}[/cyan]({_brief(arguments)})")
+    try:
+        answer = pt_prompt("  [y] allow once  [a] always allow this tool  [n] deny: ").strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        console.print("[dim]denied[/dim]")
+        return "deny"
+    if answer in ("y", "yes"):
+        return "once"
+    if answer in ("a", "always"):
+        return "always"
+    return "deny"
+
+
+# _run_once: 非交互模式，跑一次提示就退出
+def _run_once(agent: Agent, prompt: str):
+    """非交互模式：跑一次提示就退出。"""
+    perm = agent.permission
+    if perm is not None and perm.ask is None and not perm.allow_all:
+        console.print("[dim]one-shot mode: mutating tools are refused unless you pass --yes[/dim]")
+
+    # on_token: 逐 token 回调，实时打印到 stdout
+    def on_token(tok):
+        print(tok, end="", flush=True)
+
+    # on_tool: 工具调用开始时的回调，实时打印调用名与参数摘要
+    def on_tool(name, kwargs):
+        console.print(f"\n[dim]> {name}({_brief(kwargs)})[/dim]")
+
+    # on_reasoning: 思考过程走 stderr，stdout 只剩纯答案
+    def on_reasoning(tok):
+        err_console.print(f"[dim]{tok}[/dim]", end="")
+
+    try:
+        agent.chat(prompt, on_token=on_token, on_tool=on_tool, on_reasoning=on_reasoning)
+    except KeyboardInterrupt:
+        console.print("\n[yellow]Interrupted.[/yellow]")
+        sys.exit(130)
+    except Exception as e:  # noqa: BLE001
+        # 一次性模式：把错误打出来，并以非零码退出
+        console.print(f"\n[red]Error: {e}[/red]")
+        sys.exit(1)
+    print()
+
+
+# _repl: 交互式终端主循环，读输入 → 处理斜杠命令 → 驱动 agent
+def _repl(agent: Agent, config: Config):
+    """交互式 read-eval-print 循环：读取用户输入，交给 agent 执行，再回到读取，直到退出。"""
+    # 根据 agent 权限决定权限模式的展示文案：允许全部调用则为自动批准，否则为可变工具前先询问
+    perm = agent.permission
+    mode = "auto-approve every tool call (--yes)" if (perm and perm.allow_all) else "ask before mutating tools"
+    # 统计来自 MCP 服务器的工具数量（工具名以 "mcp__" 前缀开头）
+    mcp_count = sum(1 for t in agent.tools if t.name.startswith("mcp__"))
+    # 打印启动横幅：版本、模型、Base URL、权限模式、hooks 数量、MCP 工具数及可用命令提示
+    console.print(Panel(
+        f"[bold]litmus[/bold] v{__version__}\n"
+        f"Model: [cyan]{config.model}[/cyan]"
+        + (f"  Base: [dim]{config.base_url}[/dim]" if config.base_url else "")
+        + f"\nPermissions: [cyan]{mode}[/cyan]"
+        + (f"\nHooks: [cyan]{len(agent.hooks.pre)} pre, {len(agent.hooks.post)} post[/cyan]"
+           " from ~/.litmus/hooks.json" if agent.hooks else "")
+        + (f"\nMCP: [cyan]{mcp_count} tools[/cyan] from ~/.litmus/mcp.json" if mcp_count else "")
+        + "\nType [bold]/help[/bold] for commands, [bold]Ctrl+C[/bold] to cancel, [bold]quit[/bold] to exit.",
+        border_style="blue",
+    ))
+
+    # 历史记录保存到用户主目录下的 ~/.litmus_history 文件，跨会话复用
+    hist_path = os.path.expanduser("~/.litmus_history")
+    history = FileHistory(hist_path)
+
+    # Enter 提交，Esc+Enter 插入换行（便于粘贴代码块等）
+    kb = KeyBindings()
+
+    # 注册按键 Enter：提交当前输入（触发校验并交由 prompt 处理）
+    @kb.add("enter")
+    # _submit: 按键 Enter 时提交当前输入
+    def _submit(event):
+        event.current_buffer.validate_and_handle()
+
+    # 注册按键组合 Esc+Enter：仅插入换行并不提交，便于多行/代码块输入
+    @kb.add("escape", "enter")
+    # _newline: 按 Esc+Enter 时插入换行而非提交，便于粘贴多行代码
+    def _newline(event):
+        event.current_buffer.insert_text("\n")
+
+    # 主循环：持续读取一行/多行输入，遇到 Ctrl+C 或 EOF 时退出
+    while True:
+        try:
+            # 带历史记录与多行支持的提示输入：plan 模式下提示词前面加 "(plan)" 标识
+            user_input = pt_prompt(
+                "You (plan) > " if agent.plan_mode else "You > ",
+                history=history,
+                multiline=True,
+                key_bindings=kb,
+                prompt_continuation="...  ",
+            ).strip()
+        except (EOFError, KeyboardInterrupt):
+            # Ctrl+C / Ctrl+D：打出告别语并结束循环
+            console.print("\nBye!")
+            break
+
+        if not user_input:
+            # 输入为空（回车）则跳过，继续下一次读取
+            continue
+
+        # 内置斜杠命令
+        # 退出命令：quit / exit 及其加斜杠的变体均直接跳出循环
+        if user_input.lower() in ("quit", "exit", "/quit", "/exit"):
+            break
+        if user_input == "/help":
+            # 查看帮助信息
+            _show_help()
+            continue
+        if user_input == "/reset":
+            # 清空当前会话上下文
+            agent.reset()
+            console.print("[yellow]Conversation reset.[/yellow]")
+            continue
+        if user_input == "/plan":
+            # 切换计划模式：只读调查后给出方案，不直接改动
+            agent.plan_mode = not agent.plan_mode
+            if agent.plan_mode:
+                console.print(
+                    "[yellow]Plan mode on.[/yellow] The agent can look but not touch: it will "
+                    "investigate read-only and present a plan. Type [bold]approve[/bold] to "
+                    "accept the plan, or [bold]/plan[/bold] again to exit."
+                )
+            else:
+                console.print("[yellow]Plan mode off.[/yellow]")
+            continue
+        if agent.plan_mode and user_input.lower() in ("approve", "/approve"):
+            # 处于计划模式且用户输入 approve：退出计划模式并转为执行
+            agent.plan_mode = False
+            console.print("[yellow]Plan mode off.[/yellow]")
+            user_input = "approve"  # 这个「批准」本身会发给模型，由它继续执行
+        if user_input == "/tokens":
+            # 统计并打印本次会话的 token 用量与估算费用
+            p = agent.llm.total_prompt_tokens
+            c = agent.llm.total_completion_tokens
+            line = f"Tokens: [cyan]{p}[/cyan] prompt + [cyan]{c}[/cyan] completion = [bold]{p+c}[/bold] total"
+            cost = agent.llm.estimated_cost
+            if cost is not None:
+                line += f"  (~${cost:.4f})"
+            console.print(line)
+            continue
+        if user_input == "/model" or user_input.startswith("/model "):
+            # 切换模型：带参数则动态切换，否则仅显示当前模型
+            new_model = user_input[7:].strip() if user_input.startswith("/model ") else ""
+            if new_model:
+                agent.llm.model = new_model
+                config.model = new_model
+                console.print(f"Switched to [cyan]{new_model}[/cyan]")
+            else:
+                console.print(f"Current model: [cyan]{config.model}[/cyan]")
+            continue
+        if user_input == "/compact":
+            # 压缩上下文以节省 token，并显示压缩前后的大小对比
+            from .context import estimate_tokens
+            before = estimate_tokens(agent.messages)
+            compressed = agent.context.maybe_compress(agent.messages, agent.llm)
+            after = estimate_tokens(agent.messages)
+            if compressed:
+                console.print(f"[green]Compressed: {before} → {after} tokens ({len(agent.messages)} messages)[/green]")
+            else:
+                console.print(f"[dim]Nothing to compress ({before} tokens, {len(agent.messages)} messages)[/dim]")
+            continue
+        if user_input == "/save":
+            # 保存当前会话并提示恢复方式
+            sid = save_session(agent.messages, config.model)
+            console.print(f"[green]Session saved: {sid}[/green]")
+            console.print(f"Resume with: litmus -r {sid}")
+            continue
+        if user_input == "/diff":
+            # 列出本次会话中修改过的文件
+            from .tools.edit import _changed_files
+            if not _changed_files:
+                console.print("[dim]No files modified this session.[/dim]")
+            else:
+                console.print(f"[bold]Files modified this session ({len(_changed_files)}):[/bold]")
+                for f in sorted(_changed_files):
+                    console.print(f"  [cyan]{f}[/cyan]")
+            continue
+        if user_input == "/undo":
+            # 撤销最近一次修改类操作，并提示剩余可撤销数量
+            from .checkpoints import pending, undo
+            console.print(undo())
+            left = pending()
+            if left:
+                console.print(f"[dim]{left} more checkpoint(s) on the stack.[/dim]")
+            continue
+        if user_input == "/sessions":
+            # 列出所有已保存的历史会话
+            sessions = list_sessions()
+            if not sessions:
+                console.print("[dim]No saved sessions.[/dim]")
+            else:
+                for s in sessions:
+                    console.print(f"  [cyan]{s['id']}[/cyan] ({s['model']}, {s['saved_at']}) {s['preview']}")
+            continue
+        if user_input == "/mcp" or user_input.startswith("/mcp "):
+            # 查看/管理 MCP 服务器
+            _mcp(user_input[4:].strip())
+            continue
+
+        # 未知的 /命令不该被当作提示词发给模型
+        if user_input.startswith("/"):
+            console.print(f"[yellow]Unknown command: {user_input.split()[0]} (try /help)[/yellow]")
+            continue
+
+        # 调用 agent；streamed 收集流式输出的 token，用于判断本次是否产生过内容
+        streamed: list[str] = []
+
+        # 定义三个回调，注入 agent.chat 以便实时反馈给用户：
+        # on_token: 逐个 token 流式回显在终端，并记入 streamed
+        def on_token(tok, streamed=streamed):
+            streamed.append(tok)
+            print(tok, end="", flush=True)
+
+        # on_tool: 工具调用开始时触发，实时打印工具名与参数摘要
+        def on_tool(name, kwargs):
+            console.print(f"\n[dim]> {name}({_brief(kwargs)})[/dim]")
+
+        # on_reasoning: 暗色内联显示模型的思考过程，同时标记流式内容非空
+        def on_reasoning(tok, streamed=streamed):
+            streamed.append(tok)
+            console.print(f"[dim]{tok}[/dim]", end="")
+
+        try:
+            # 把用户输入与三个回调一起交给 agent 处理（计划模式可用 approve 触发执行）
+            response = agent.chat(user_input, on_token=on_token, on_tool=on_tool,
+                                  on_reasoning=on_reasoning)
+            if streamed:
+                print()  # 流式输出结束后补一个换行
+            else:
+                # 回复没有走流式（是在工具调用之后才产生的），改用 Markdown 渲染
+                console.print(Markdown(response))
+        except KeyboardInterrupt:
+            # 用户中途 Ctrl+C：中断当前调用但不退出
+            console.print("\n[yellow]Interrupted.[/yellow]")
+        except Exception as e:  # noqa: BLE001
+            # 捕获任意异常：不管 chat() 抛什么，REPL 都要活着以便继续交互
+            console.print(f"\n[red]Error: {e}[/red]")
+
+
+# _mcp: 处理 /mcp 命令，查看服务器状态或重组死掉的服务器
+def _mcp(arg: str):
+    """处理 /mcp 命令：查看服务端状态，或 `reconnect <名字>` 复活一个。"""
+    from . import mcp
+    parts = arg.split()
+    if not parts:
+        if not mcp._live_clients:
+            console.print("[dim]No MCP servers running (configure ~/.litmus/mcp.json).[/dim]")
+        for client in mcp._live_clients:
+            if client.error is None:
+                console.print(f"  [cyan]{client.name}[/cyan]: alive, {len(client.tools)} tools")
+            else:
+                console.print(
+                    f"  [cyan]{client.name}[/cyan]: [red]dead[/red] ({client.error})"
+                    f", revive with /mcp reconnect {client.name}"
+                )
+        return
+    if len(parts) == 2 and parts[0] == "reconnect":
+        client = next((c for c in mcp._live_clients if c.name == parts[1]), None)
+        if client is None:
+            console.print(f"[red]No MCP server named '{parts[1]}'.[/red]")
+            return
+        try:
+            client.reconnect()
+        except (mcp.MCPError, OSError) as e:
+            console.print(f"[red]Reconnect failed:[/red] {e}")
+        else:
+            console.print(f"[green]Reconnected:[/green] [cyan]{client.name}[/cyan], {len(client.tools)} tools")
+        return
+    console.print("[yellow]Usage: /mcp [reconnect <name>][/yellow]")
+
+
+# _show_help: 打印所有斜杠命令与输入快捷键的帮助面板
+def _show_help():
+    console.print(Panel(
+        "[bold]Commands:[/bold]\n"
+        "  /help          Show this help\n"
+        "  /reset         Clear conversation history\n"
+        "  /model         Show current model\n"
+        "  /model <name>  Switch model mid-conversation\n"
+        "  /tokens        Show token usage\n"
+        "  /compact       Compress conversation context\n"
+        "  /diff          Show files modified this session\n"
+        "  /undo          Revert the most recent file change\n"
+        "  /plan          Toggle plan mode: read-only, then a plan to approve\n"
+        "  /save          Save session to disk\n"
+        "  /sessions      List saved sessions\n"
+        "  /mcp           MCP server status; /mcp reconnect <name> revives a dead one\n"
+        "  quit           Exit litmus\n"
+        "\n"
+        "[bold]Input:[/bold]\n"
+        "  Enter          Submit message\n"
+        "  Esc+Enter      Insert newline (for pasting code)",
+        title="litmus Help",
+        border_style="dim",
+    ))
+
+
+# _brief: 把参数字典压缩成一行简短摘要，用于实时打印工具调用
+def _brief(kwargs: dict, maxlen: int = 80) -> str:
+    s = ", ".join(f"{k}={repr(v)[:40]}" for k, v in kwargs.items())
+    return s[:maxlen] + ("..." if len(s) > maxlen else "")

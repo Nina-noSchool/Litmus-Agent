@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+dist/
+build/
+
+# 环境与密钥（真实值不入库）
+.env
+.env.*
+
+# 任务工件与评测产物（规格 §3.8：审计链落宿主，但不进 git）
+tasks/
+benchmark-results/
+
+# IDE
+.idea/
+.vscode/
+
+# 本地资料，不上库
+docs/
+SOURCE_MASTERY.md
+AGENTS.md

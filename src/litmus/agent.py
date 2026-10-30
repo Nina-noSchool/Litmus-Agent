@@ -1,0 +1,259 @@
+"""核心 agent 循环。
+
+这里是 litmus 的心脏。模式很简单：
+
+    用户消息 -> LLM（带工具）-> 有工具调用？-> 执行 -> 回到循环
+                            -> 纯文本回复？-> 返回给用户
+
+它会一直循环，直到 LLM 回复纯文本（不带工具调用），
+那表示它认为活干完了、可以回报了。
+"""
+
+import concurrent.futures
+import inspect
+
+from .context import ContextManager
+from .llm import LLM
+from .permissions import Permission
+from .prompt import PLAN_MODE_PROMPT, system_prompt
+from .tools import ALL_TOOLS
+from .tools.agent import AgentTool
+from .tools.base import Tool
+from .tools.todo import TodoWriteTool
+
+
+class Agent:
+    # __init__: 组装工具表、上下文管理器、system 提示等初始状态
+    def __init__(
+        self,
+        llm: LLM,
+        tools: list[Tool] | None = None,
+        max_context_tokens: int = 128_000,
+        max_rounds: int = 50,
+        permission=None,
+        hooks=None,
+    ):
+        self.llm = llm
+        self.tools = tools if tools is not None else ALL_TOOLS
+        self.permission = permission
+        self.hooks = hooks
+        self._tool_by_name = {t.name: t for t in self.tools}
+        self.messages: list[dict] = []
+        self.context = ContextManager(max_tokens=max_context_tokens)
+        self.max_rounds = max_rounds
+        self._system = system_prompt(self.tools)
+        self.plan_mode = False  # 由 /plan 切换；开启期间拒绝一切变更类工具
+
+        # 接上子代理能力
+        for t in self.tools:
+            if isinstance(t, AgentTool):
+                t._parent_agent = self
+
+        self._todo = next((t for t in self.tools if isinstance(t, TodoWriteTool)), None)
+
+    # _full_messages: 把 system（+规划提示+任务清单）与历史消息拼成发给模型的完整消息
+    def _full_messages(self) -> list[dict]:
+        system = self._system
+        # 每轮重新注入（和下面的任务清单同理），所以两轮之间切换开关
+        # 会在下一次请求立即生效
+        if self.plan_mode:
+            system += "\n\n" + PLAN_MODE_PROMPT
+        # 任务清单每轮重注入，模型看到的永远是最新状态，
+        # 而不是埋在旧工具结果里的过期副本
+        if self._todo is not None:
+            rendered = self._todo.render()
+            if rendered:
+                system += "\n\n# Current task list\n" + rendered
+        return [{"role": "system", "content": system}] + self.messages
+
+    # _tool_schemas: 返回全部工具的函数定义 schema，供 LLM 了解可调用项
+    def _tool_schemas(self) -> list[dict]:
+        return [t.schema() for t in self.tools]
+
+    # chat: 核心主循环——处理一条用户消息，可能含多轮 LLM/工具往返
+    def chat(self, user_input: str, on_token=None, on_tool=None, on_reasoning=None) -> str:
+        """处理一条用户消息。可能涉及多轮 LLM/工具往返。"""
+        # 把用户消息加入上下文，并按需先压缩一轮以控制 token 量
+        self.messages.append({"role": "user", "content": user_input})
+        self.context.maybe_compress(self.messages, self.llm)
+
+        # 在最多 max_rounds 轮内循环：LLM 与工具调用交替进行
+        for _ in range(self.max_rounds):
+            # 请求 LLM：送入完整历史消息与工具 schema，回调实时透传
+            resp = self.llm.chat(
+                messages=self._full_messages(),
+                tools=self._tool_schemas(),
+                on_token=on_token,
+                on_reasoning=on_reasoning,
+            )
+
+            # 没有工具调用 -> LLM 认为干完了，返回文本（唯一正常出口）
+            if not resp.tool_calls:
+                self.messages.append(resp.message)
+                return resp.content
+
+            # 有工具调用 -> 执行（多个时并行，类似 Claude Code 的
+            # StreamingToolExecutor，它并发执行彼此独立的工具）
+            self.messages.append(resp.message)
+
+            try:
+                if len(resp.tool_calls) == 1:
+                    # 单个工具调用：通知 → 过钩子/授权 → 执行
+                    tc = resp.tool_calls[0]
+                    if on_tool:
+                        on_tool(tc.name, tc.arguments)
+                    # 先跑 pre 钩子再裁决：任一返回字符串即否决，不真正执行
+                    result = self._pre_hooks(tc) or self._permit(tc)
+                    if result is None:
+                        # 放行：真正执行工具，并触发 post 钩子
+                        result = self._exec_tool(tc)
+                        self._post_hooks(tc, result)
+                    # 把工具结果存回上下文，供 LLM 下一步看到
+                    self.messages.append({
+                        "role": "tool",
+                        "tool_call_id": tc.id,
+                        "content": result,
+                    })
+                else:
+                    # 多个工具调用走并行执行
+                    results = self._exec_tools_parallel(resp.tool_calls, on_tool)
+                    for tc, result in zip(resp.tool_calls, results):
+                        self.messages.append({
+                            "role": "tool",
+                            "tool_call_id": tc.id,
+                            "content": result,
+                        })
+            except KeyboardInterrupt:
+                # 执行中途 Ctrl+C 会让 assistant 的 tool_calls 缺少配对结果，
+                # 从而毒化下一次请求（400）；这里回填补齐
+                self._answer_pending_tool_calls(resp.tool_calls)
+                raise
+
+            # 工具输出过大时压缩
+            self.context.maybe_compress(self.messages, self.llm)
+
+        return "(reached maximum tool-call rounds)"
+
+    # _pre_hooks: 工具调用前的 PreToolUse 钩子，返回字符串即否决该调用
+    def _pre_hooks(self, tc) -> str | None:
+        """PreToolUse 钩子，在授权之前触发。返回字符串即否决该调用，
+        并成为模型看到的工具结果；返回 None 表示放行。"""
+        if self.hooks is None:
+            return None
+        return self.hooks.run_pre(tc.name, tc.arguments)
+
+    # _post_hooks: 工具调用后的 PostToolUse 钩子，只观察不拦截
+    def _post_hooks(self, tc, result: str):
+        """PostToolUse 钩子只观察已完成的调用，永不拦截。"""
+        if self.hooks is not None:
+            self.hooks.run_post(tc.name, tc.arguments, result)
+
+    # _permit: 对一次工具调用做授权裁决，None 放行，字符串为拒绝理由
+    def _permit(self, tc) -> str | None:
+        """裁决一次调用。None 表示放行；返回字符串即拒绝理由，
+        它作为工具结果回给模型，而不是执行。"""
+        # plan 模式优先级高于授权，连 --yes 也不行：开启期间不许任何变更
+        if self.plan_mode and tc.name not in Permission.READ_ONLY:
+            return (
+                "Plan mode is on, so this call was refused: plan mode is "
+                "read-only. Do not retry it. Keep investigating with the "
+                "read-only tools, then present the plan and stop. The user can "
+                'approve it by typing "approve", or exit plan mode with /plan.'
+            )
+        if self.permission is None:
+            return None
+        return self.permission.check(tc.name, tc.arguments)
+
+    # _exec_tool: 执行单个工具调用，返回结果字符串；异常也转为文本返回
+    def _exec_tool(self, tc) -> str:
+        """执行单个工具调用，返回结果字符串。"""
+        tool = self._tool_by_name.get(tc.name)
+        if tool is None:
+            return f"Error: unknown tool '{tc.name}'"
+        # 先校验参数：这样工具内部抛的 TypeError 不会被误判成
+        # 调用方传来的参数错误
+        try:
+            inspect.signature(tool.execute).bind(**tc.arguments)
+        except TypeError as e:
+            return f"Error: bad arguments for {tc.name}: {e}"
+        # 工具炸了也只以文本回报，永不杀死循环（Never-Throw）
+        try:
+            return tool.execute(**tc.arguments)
+        except Exception as e:  # noqa: BLE001
+            return f"Error executing {tc.name}: {e}"
+
+    # _exec_tools_parallel: 用线程池并发执行多个工具调用，结果按调用序回填
+    def _exec_tools_parallel(self, tool_calls, on_tool=None) -> list[str]:
+        """用线程并发执行多个工具调用。
+
+        灵感来自 Claude Code 的 StreamingToolExecutor：它在模型还在生成时
+        就开始执行工具。这里简化为：模型一次返回 N 个工具调用就并行跑，
+        结果按调用序回填，顺序对模型可见且确定。
+        """
+        from .tools.bash import get_tracked_cwd, set_tracked_cwd
+
+        for tc in tool_calls:
+            if on_tool:
+                on_tool(tc.name, tc.arguments)
+
+        # 钩子与授权在主线程先结算完：若在池内 worker 里询问，
+        # 多个询问会交错打到同一个终端上
+        results = [self._pre_hooks(tc) or self._permit(tc) for tc in tool_calls]
+        # 跟踪的 cwd 是线程本地的，池内 worker 否则会从启动目录开跑：
+        # 把会话 cwd 递进去，并按调用顺序把任何 cd 合并回来，
+        # 让整批行为等价于顺序执行
+        session_cwd = get_tracked_cwd()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+            # run: 在 worker 内执行单个工具；bash 还会合并会话 cwd 变化
+            def run(i, tc, base_cwd):
+                is_bash = tc.name == "bash"
+                if is_bash and base_cwd is not None:
+                    set_tracked_cwd(base_cwd)
+                out = self._exec_tool(tc)
+                if not is_bash:
+                    return i, out, None
+                cwd_after = get_tracked_cwd()
+                # 只有真正移动过目录的 worker 才回报；只继承了基线的
+                # 兄弟 worker 必须沉默，否则会把别人的 cd 覆盖回去
+                return i, out, cwd_after if cwd_after != base_cwd else None
+
+            futures = {
+                i: pool.submit(run, i, tc, session_cwd)
+                for i, tc in enumerate(tool_calls)
+                if results[i] is None
+            }
+            for i, future in futures.items():
+                i, results[i], worker_cwd = future.result()
+                if worker_cwd is not None:
+                    session_cwd = worker_cwd
+                    set_tracked_cwd(worker_cwd)
+        for i in futures:
+            self._post_hooks(tool_calls[i], results[i])
+        return results
+
+    # _answer_pending_tool_calls: 为被中断的调用补工具回复，保持历史对 API 合法
+    def _answer_pending_tool_calls(self, tool_calls):
+        """为每个没拿到结果的调用补一条工具回复。
+
+        OpenAI 兼容 API 会拒绝这样的请求：assistant 消息带 tool_calls，
+        却没有为每个 id 配对一条 tool 回复。执行被中途打断时，
+        这里负责让历史保持合法。
+        """
+        answered = {m.get("tool_call_id") for m in self.messages if m.get("role") == "tool"}
+        for tc in tool_calls:
+            if tc.id not in answered:
+                self.messages.append({
+                    "role": "tool",
+                    "tool_call_id": tc.id,
+                    "content": "[interrupted]",
+                })
+
+    # reset: 清空对话历史与任务清单
+    def reset(self):
+        """清空对话历史。"""
+        self.messages.clear()
+        # 用户可见的 reset 不能把已死对话的清单泄漏
+        # 到下一条系统提示里
+        todo = self._tool_by_name.get("todo_write")
+        if isinstance(todo, TodoWriteTool):
+            todo._tasks = []
