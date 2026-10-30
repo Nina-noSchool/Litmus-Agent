@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import ClassVar
 
 from ..checkpoints import record as _record_checkpoint
+from . import mtimetrack
 from .base import Tool
 from .edit import _changed_files
 
@@ -37,8 +38,13 @@ class WriteFileTool(Tool):
             with FILE_MUTATION_LOCK:
                 p = Path(file_path).expanduser().resolve()
                 p.parent.mkdir(parents=True, exist_ok=True)
+                # 写路径竞态防护（T1.4）：覆盖一个"读过但被外人改过"的文件同样拒绝
+                blocked = mtimetrack.check(p)
+                if blocked:
+                    return blocked
                 _record_checkpoint(p)
                 p.write_text(content, encoding="utf-8")
+                mtimetrack.refresh(p)  # 基线推进到新内容
                 _changed_files.add(str(p))
             n_lines = content.count("\n") + (1 if content and not content.endswith("\n") else 0)
             return f"Wrote {n_lines} lines to {file_path}"

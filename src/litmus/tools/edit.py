@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import ClassVar
 
 from ..checkpoints import record as _record_checkpoint
+from . import mtimetrack
 from .base import Tool
 
 # 追踪本次会话被改动的文件，供 /diff 命令使用
@@ -53,6 +54,11 @@ class EditFileTool(Tool):
                 if not p.exists():
                     return f"Error: {file_path} not found"
 
+                # 写路径竞态防护（T1.4）：盘上 mtime 与读时基线不符 = 有人动过，拒绝
+                blocked = mtimetrack.check(p)
+                if blocked:
+                    return blocked
+
                 try:
                     content = p.read_text(encoding="utf-8")
                 except UnicodeDecodeError:
@@ -74,6 +80,7 @@ class EditFileTool(Tool):
                 new_content = content.replace(old_string, new_string, 1)
                 _record_checkpoint(p)
                 p.write_text(new_content, encoding="utf-8")
+                mtimetrack.refresh(p)  # 自己的写不算"外人动过"，基线推进到新内容
                 _changed_files.add(str(p))
 
             # 生成统一 diff，便于用户/LLM 精确看到改动

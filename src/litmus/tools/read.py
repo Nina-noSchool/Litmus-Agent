@@ -3,6 +3,7 @@
 from pathlib import Path
 from typing import ClassVar
 
+from . import mtimetrack
 from .base import Tool
 
 
@@ -41,6 +42,7 @@ class ReadFileTool(Tool):
                 return f"Error: {file_path} is a directory, not a file"
 
             text = p.read_text(encoding="utf-8", errors="replace")
+            mtimetrack.record(p)  # 登记基线：此后该文件被外人动过就能查出来（T1.4）
             lines = text.splitlines()
             total = len(lines)
 
