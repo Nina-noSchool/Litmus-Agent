@@ -1,0 +1,6 @@
+{
+  "task": "T3.5 kill-9 live demo",
+  "kill": "TerminateProcess (non-graceful, mid-action)",
+  "reconcile": "intent without committed + world fingerprint match -> complete",
+  "final": "state advanced to committed, world proven by fingerprint"
+}
