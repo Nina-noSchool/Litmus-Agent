@@ -46,8 +46,8 @@ class TaskRunner:
         self.store = store
         self.task_id = task_id
         self.machine = StateMachine(store, task_id)  # 初始即 PLAN
-        # verify 可传 callable 或常量字符串（"pass"/"fail"/"unknown"）
-        self._verify = verify if callable(verify) else (lambda v=verify: v)
+        # verify 三态：callable（注入）/ 常量字符串（"pass" 等）/ None（默认放行）
+        self._verify = verify if callable(verify) else (lambda v=verify: v if v is not None else "pass")
         self.max_repair_rounds = max_repair_rounds
         self.repair_rounds = 0
         self._last_edit = "done"
