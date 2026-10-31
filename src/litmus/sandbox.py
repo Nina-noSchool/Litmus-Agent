@@ -7,7 +7,8 @@ M0–M2 的执行面 = SSH exec + 每任务独立工作区（VM 本身就是沙�
     put_dir      本地夹具 → VM 工作区（scp）
     exec_vm      远程执行（结构化返回 exit/stdout/stderr）
     run_pytest   远程跑测试 → 结构化 TestRunResult（原始输出落盘为 artifact）
-    parse_pytest pytest -v 文本 → TestOutcome 列表（T4.1 正式化，这里是最小可用版）
+    parse_pytest pytest -v 文本 → TestOutcome 列表（T4.1 起薄委托
+                 ctxgov.parse_pytest_report——evidence 级字段在 ctxgov）
 
 注入边界（本文件的性质与防线）：这是一个**执行缝**——exec_vm 的职责就是
 远程执行（§3.9 副作用限定：只作用于任务工作区，断网隔离靠 T3.4 管线）。
@@ -27,6 +28,7 @@ import re
 import subprocess
 from pathlib import Path
 
+from .ctxgov import parse_pytest_report
 from .events import normalize_task_id
 from .verifier import TestOutcome, TestRunResult
 
@@ -245,46 +247,11 @@ def put_dir(local: Path, task_id: str) -> str:
     return vm_dir
 
 
-# parse_pytest: pytest -v 文本 → TestOutcome 列表（最小可用解析）
+# parse_pytest: pytest -v 文本 → TestOutcome 列表（薄委托 ctxgov 的证据级解析器）
 def parse_pytest(text: str) -> list[TestOutcome]:
-    """逐行匹配 `node_id PASSED/FAILED/... [进度]`；FAILED 详情从 FAILURES 段回填。"""
-    status = {"PASSED": "pass", "FAILED": "fail", "ERROR": "error", "SKIPPED": "skip", "XFAIL": "skip", "XPASS": "pass"}
-    outcomes: dict[str, TestOutcome] = {}
-    for line in text.splitlines():
-        if "::" not in line:
-            continue
-        head = line.split(" ", 1)
-        if len(head) != 2 or head[1].split(" ", 1)[0] not in status:
-            continue
-        name, verb = head[0], head[1].split(" ", 1)[0]
-        outcomes[name] = TestOutcome(name=name, outcome=status[verb])
-
-    # FAILURES 段：`_____ test_name _____` 分块，块内 traceback 是证据 file:line 的来源
-    in_failures = False
-    current_base = None
-    buffers: dict[str, list[str]] = {}
-    for line in text.splitlines():
-        if line.startswith("=================================") and "FAILURES" in line:
-            in_failures = True
-            continue
-        if in_failures and line.startswith("=================================") and "short test summary" in line:
-            break
-        if not in_failures:
-            continue
-        stripped = line.strip()
-        if stripped.startswith("____") and stripped.endswith("____"):
-            current_base = stripped.strip("_ ").strip() or None
-            if current_base:
-                buffers[current_base] = []
-            continue
-        if current_base is not None:
-            buffers[current_base].append(line)
-
-    for base, lines in buffers.items():
-        for outcome in outcomes.values():
-            if outcome.outcome == "fail" and outcome.name.split("::")[-1].split("[")[0] == base:
-                outcome.message = "\n".join(lines[-30:]).strip()
-    return list(outcomes.values())
+    """解析本体在 ctxgov.parse_pytest_report（T4.1）：结构化 file/line +
+    证据级 message 从这里供给 Verifier；本函数只保留旧签名做兼容接缝。"""
+    return parse_pytest_report(text).outcomes
 
 
 # run_pytest: 远程跑测试 → 结构化结果（原始输出落 VM 工作区，路径记入 artifact）

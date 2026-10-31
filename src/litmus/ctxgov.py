@@ -1,0 +1,312 @@
+"""上下文治理：大结果落盘 + 测试输出结构化解析 + traceback 窗口化（T4.1）。
+
+规格落点（§3.5 / §7.5-T4.1 / §7.4-14）：
+- **大结果落盘**：工具输出 > 2000 token 时全文写 `tasks/{id}/artifacts/`，
+  上下文只放"摘要 + 结构化关键字段 + 文件路径指针"；
+- **测试输出结构化**：pytest 输出解析为 pass/fail 摘要表（测试名/耗时/
+  失败断言行 + file:line），绝不把原始日志塞进上下文；
+- **traceback 裁剪带证据保护区**（SWE-agent 窗口化参照）：只保留失败测试的
+  断言行（`>` 源行 + `E` 详情行）与直接调用栈帧（`path.py:NN`）前后 N 行，
+  其余落盘留指针。**verdict 证据行及其调用栈在保护区内，裁剪永不触碰**
+  （§7.4-14 压缩禁区）——保护区不是纪律而是构造：窗口以证据行为锚点生成，
+  出口处逐行断言锚点原文俱在，违反即抛错。
+
+模块边界：纯文本函数集，无子进程、无网络；依赖仅 verifier 的 schema
+（"治理层统一走 schema"）。sandbox → 本模块单向引用解析器（纯函数无状态，
+边界论证见决策记录 M4-T4.1）；本模块不 import 任何执行面/判定逻辑。
+
+模型可见字符串（指针/表头/裁剪标记）一律英文（ADR-016：行为输入不译）。
+"""
+
+import hashlib
+import re
+from pathlib import Path
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from .verifier import TestOutcome
+
+__all__ = [
+    "FailureDetail",
+    "PytestReport",
+    "SpillRef",
+    "estimate_tokens",
+    "parse_pytest_report",
+    "pytest_context_block",
+    "spill_if_large",
+    "window_failure_block",
+]
+
+
+# ---- token 估算：保守确定性口径（T4.5 接 usage 锚定校准，§3.5） ----
+# CJK ≈ 1 token/字，其余 ≈ 4 字符/token；宁可高估提前落盘，不可漏估塞爆上下文
+def estimate_tokens(text: str) -> int:
+    cjk = sum(1 for ch in text if "\u4e00" <= ch <= "\u9fff")
+    return cjk + (len(text) - cjk + 3) // 4
+
+
+# ---- 大结果落盘（§3.5）：超阈值全文落 artifacts，上下文只留指针 + 摘要 ----
+
+
+class SpillRef(BaseModel):
+    """一次落盘的引用：全文在 artifacts，sha256 供审计比对。"""
+
+    model_config = ConfigDict(extra="forbid")
+    __test__ = False
+
+    artifact: str  # 全文落盘路径
+    sha256: str
+    tokens: int  # 原始输出的 token 估算
+    truncated: bool
+
+
+def _preview(text: str, head: int = 15, tail: int = 5) -> str:
+    lines = text.splitlines()
+    if len(lines) <= head + tail + 1:
+        return text
+    trimmed = len(lines) - head - tail
+    return "\n".join(
+        [*lines[:head], f"    ... [{trimmed} lines trimmed -> artifact] ...", *lines[-tail:]]
+    )
+
+
+def spill_if_large(
+    content: str,
+    artifacts_dir: Path,
+    stem: str,
+    threshold_tokens: int = 2000,
+    summary: str | None = None,
+) -> tuple[str, SpillRef | None]:
+    """超阈值全文落盘，返回 (进上下文的文本, 落盘引用)；不超阈值原样返回。
+
+    summary 为 None 时上下文保留首尾预览；给了 summary（如结构化结果表）
+    则上下文 = 指针 + summary，原始内容只存在盘上。
+    """
+    tokens = estimate_tokens(content)
+    if tokens <= threshold_tokens:
+        return content, None
+    artifacts_dir.mkdir(parents=True, exist_ok=True)
+    path = artifacts_dir / (stem + ".log")
+    path.write_text(content, encoding="utf-8")
+    digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
+    body = summary if summary is not None else content
+    kept = f"[output spilled: {tokens} tokens -> {path} sha256:{digest[:12]}]\n{_preview(body)}"
+    return kept, SpillRef(artifact=str(path), sha256=digest, tokens=tokens, truncated=True)
+
+
+# ---- pytest 输出结构化解析（§3.5：解析为 pass/fail 摘要表，不塞原始日志） ----
+
+_STATUS = {"PASSED": "pass", "FAILED": "fail", "ERROR": "error", "SKIPPED": "skip", "XFAIL": "skip", "XPASS": "pass"}
+# 证据锚点三类：E 详情行 / > 断言源行 / traceback 帧（path.py:NN）
+_E_LINE_RE = re.compile(r"^\s*E\s")
+_GT_LINE_RE = re.compile(r"^\s*>\s")
+_FRAME_RE = re.compile(r"([A-Za-z]:)?[\w./\\\-]+\.py:(\d+)")
+# Captured stdout/stderr 子段分隔行：帧与 E 行的抽取止于此（噪声区不产证据）
+_CAPTURED_RE = re.compile(r"^-+\s+Captured\s")
+_SUMMARY_RE = re.compile(r"^\s*=+\s+(.*?)\s+in\s+([0-9.]+)s\s*=+\s*$")
+_DURATION_RE = re.compile(r"^\s*([0-9.]+)s\s+(?:call|setup|teardown)\s+(\S+)")
+
+
+class FailureDetail(BaseModel):
+    """FAILURES 段一个失败块的原文（窗口化的原料，§3.5 结构化表之外的细节）。"""
+
+    model_config = ConfigDict(extra="forbid")
+    __test__ = False
+
+    base: str  # `____ 测试名 ____` 分块标题
+    lines: list[str] = Field(default_factory=list)
+
+
+class PytestReport(BaseModel):
+    """一次 pytest 运行的结构化总账（T4.1 DoD：结构化表）。"""
+
+    model_config = ConfigDict(extra="forbid")
+    __test__ = False
+
+    outcomes: list[TestOutcome] = Field(default_factory=list)
+    failures: list[FailureDetail] = Field(default_factory=list)
+    summary: str | None = None  # 末行计数，如 "1 failed, 2 passed"
+    duration_s: float | None = None
+    durations: dict[str, float] = Field(default_factory=dict)  # node id → 毫秒（--durations 存在时）
+
+
+def parse_pytest_report(text: str) -> PytestReport:
+    """pytest -v 文本 → 结构化报告。
+
+    相对 sandbox 旧最小版的升级：失败块升格为证据级——`>` 断言源行 + `E`
+    详情行 + traceback 帧行进 message，帧行抽出 file/line 直供 Verifier
+    证据绑定（verifier._evidence_for 优先取结构化字段，正则降为兜底）。
+    """
+    outcomes: dict[str, TestOutcome] = {}
+    durations: dict[str, float] = {}
+    for line in text.splitlines():
+        dur = _DURATION_RE.match(line)
+        if dur is not None and "::" in dur.group(2):
+            durations[dur.group(2)] = float(dur.group(1)) * 1000.0
+            continue
+        if "::" not in line:
+            continue
+        head = line.split(" ", 1)
+        if len(head) != 2 or head[1].split(" ", 1)[0] not in _STATUS:
+            continue
+        name, verb = head[0], head[1].split(" ", 1)[0]
+        outcomes.setdefault(name, TestOutcome(name=name, outcome=_STATUS[verb]))
+    for name, ms in durations.items():
+        if name in outcomes:
+            outcomes[name].duration_ms = ms
+
+    # FAILURES 段：`_____ 测试名 _____` 分块（与旧版同口径，保证解析外延不变）
+    in_failures = False
+    current_base = None
+    blocks: dict[str, list[str]] = {}
+    for line in text.splitlines():
+        if line.startswith("=================================") and "FAILURES" in line:
+            in_failures = True
+            continue
+        if in_failures and line.startswith("=================================") and "short test summary" in line:
+            break
+        if not in_failures:
+            continue
+        stripped = line.strip()
+        if stripped.startswith("____") and stripped.endswith("____"):
+            current_base = stripped.strip("_ ").strip() or None
+            if current_base:
+                blocks[current_base] = []
+            continue
+        if current_base is not None:
+            blocks[current_base].append(line)
+
+    failures = [FailureDetail(base=base, lines=lines) for base, lines in blocks.items()]
+    for block in failures:
+        _fill_failure_evidence(block, outcomes)
+
+    # 末行计数与总耗时：取最后一条 =...= 包裹行（real 输出里必为总结行）
+    summary = None
+    duration_s = None
+    for line in reversed(text.splitlines()):
+        m = _SUMMARY_RE.match(line)
+        if m is not None:
+            summary = m.group(1) or None
+            duration_s = float(m.group(2))
+            break
+
+    return PytestReport(
+        outcomes=list(outcomes.values()),
+        failures=failures,
+        summary=summary,
+        duration_s=duration_s,
+        durations=durations,
+    )
+
+
+def _fill_failure_evidence(block: FailureDetail, outcomes: dict[str, TestOutcome]) -> None:
+    """把失败块的证据写回对应 outcome：message + 结构化 file/line。
+
+    帧与 E 行的抽取止于 Captured 子段之前（噪声区不是证据）；
+    无任何锚点的块（收集错误等）退回旧口径：保留块尾部 30 行。
+    """
+    body = block.lines
+    for i, ln in enumerate(block.lines):
+        if _CAPTURED_RE.match(ln.strip()):
+            body = block.lines[:i]
+            break
+    e_lines = [ln for ln in body if _E_LINE_RE.match(ln) or _GT_LINE_RE.match(ln)]
+    frame: tuple[str, int] | None = None
+    frame_line: str | None = None
+    for ln in body:
+        m = _FRAME_RE.search(ln)
+        if m is not None:
+            frame = (m.group(0).rsplit(":", 1)[0], int(m.group(2)))
+            frame_line = ln
+    msg_lines = [*e_lines, frame_line] if frame_line is not None else list(e_lines)
+    if msg_lines:
+        message = "\n".join(msg_lines).strip()[:2000]
+    else:
+        message = "\n".join(body[-30:]).strip()[:2000]
+    for outcome in outcomes.values():
+        if outcome.outcome in ("fail", "error") and outcome.name.split("::")[-1].split("[")[0] == block.base:
+            outcome.message = message
+            if frame is not None:
+                outcome.file, outcome.line = frame
+
+
+# ---- traceback 窗口化（§7.5-T4.1，SWE-agent 参照）：证据保护区 + 落盘留指针 ----
+
+
+def window_failure_block(lines: list[str], context: int = 4) -> list[str]:
+    """失败块窗口化：锚点 = 断言源行（`>`）+ E 详情 + 调用栈帧，各留前后 N 行。
+
+    保护区（§7.4-14）：锚点行原文必留——keep 集合在构造上包含全部锚点，
+    出口处再逐行断言（结构证明，违反即抛 AssertionError）。
+    裁剪只允许作用于锚点窗口之外，空隙以指针行标注（原文在 raw 日志）。
+    """
+    anchors = [
+        i for i, ln in enumerate(lines) if _E_LINE_RE.match(ln) or _GT_LINE_RE.match(ln) or _FRAME_RE.search(ln)
+    ]
+    if not anchors or len(lines) <= len(anchors) + 2 * context + 4:
+        return list(lines)
+    keep: set[int] = set()
+    for a in anchors:
+        keep.update(range(max(0, a - context), min(len(lines), a + context + 1)))
+    out: list[str] = []
+    prev = -1
+    for i in sorted(keep):
+        if prev >= 0 and i > prev + 1:
+            out.append(f"    ... [{i - prev - 1} lines trimmed -> raw log] ...")
+        out.append(lines[i])
+        prev = i
+    missing = [lines[a] for a in anchors if lines[a] not in out]
+    if missing:
+        raise AssertionError("evidence protection violated: " + " | ".join(missing[:3]))
+    return out
+
+
+_OUTCOME_TAG = {"pass": "PASS", "fail": "FAIL", "error": "ERROR", "skip": "SKIP"}
+
+
+def pytest_context_block(
+    report: PytestReport,
+    raw_pointer: str,
+    artifacts_dir: Path | None = None,
+    stem: str = "pytest",
+    context: int = 4,
+    threshold_tokens: int = 2000,
+) -> str:
+    """测试结果的上下文形态：结构化表 + 窗口化 traceback + 原始日志指针。
+
+    组装结果若仍超阈值（例如失败极多），整块落盘、上下文只留结果表 +
+    落盘指针——原始日志永远不整体进上下文（§3.5）。
+    """
+    counts: dict[str, int] = {}
+    for t in report.outcomes:
+        counts[t.outcome] = counts.get(t.outcome, 0) + 1
+
+    head = "[TEST RESULTS]"
+    if report.summary is not None:
+        head += " " + report.summary
+    if report.duration_s is not None:
+        head += f" in {report.duration_s:.2f}s"
+    if report.summary is None and counts:
+        head += " " + ", ".join(f"{v} {k}" for k, v in sorted(counts.items()))
+
+    table = [head]
+    for t in report.outcomes:
+        row = f"{_OUTCOME_TAG.get(t.outcome, t.outcome.upper()):<5} {t.name}"
+        if t.outcome == "fail" and t.file is not None:
+            row += f"  ({t.file}" + (f":{t.line}" if t.line is not None else "") + ")"
+        table.append(row)
+
+    lines = list(table)
+    for block in report.failures:
+        lines.append("")
+        lines.append(f"[TRACEBACK] {block.base}")
+        lines.extend(window_failure_block(block.lines, context=context))
+    lines.append(f"[RAW LOG] {raw_pointer}")
+    assembled = "\n".join(lines)
+
+    if artifacts_dir is None:
+        return assembled
+    kept, _ = spill_if_large(
+        assembled, artifacts_dir, stem, threshold_tokens=threshold_tokens, summary="\n".join(table)
+    )
+    return kept

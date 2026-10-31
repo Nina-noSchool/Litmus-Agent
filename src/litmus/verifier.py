@@ -18,9 +18,10 @@ fail/unknown 都进 REPAIR，防作弊违例（T2.2 起）直接终局。
    清单外的失败多半是新引入的破坏）；
 7. 其余 → **pass**，证据 = F2P 逐测试的清单 + 断言行号。
 
-证据绑定（file:line）：失败消息里的 `路径.py:行号` 正则抽取（T4.1
-结构化解析器落地后由其供给）；抽不到就用 pytest node id 的文件部分，
-行号留空——证据宁缺行号不可缺来源。
+证据绑定（file:line）：T4.1 解析器（ctxgov.parse_pytest_report）从
+traceback 帧行抽出的结构化字段优先；失败消息里的 `路径.py:行号` 正则
+兜底；两者皆无则用 pytest node id 的文件部分，行号留空——证据宁缺
+行号不可缺来源。
 """
 
 import re
@@ -48,8 +49,11 @@ class TestOutcome(BaseModel):
 
     name: str  # pytest node id：tests/test_x.py::test_y
     outcome: str  # pass / fail / error / skip
-    message: str = ""  # 失败/错误摘要（traceback 尾部）
+    message: str = ""  # 失败/错误摘要（T4.1 起 = 断言源行 + E 详情 + traceback 帧）
     artifact: str | None = None  # 该测试原始输出落盘路径
+    file: str | None = None  # 失败定位文件（T4.1 解析器从 traceback 帧行抽出，正则兜底）
+    line: int | None = None  # 失败定位行号（同上；pass/skip 通常为空）
+    duration_ms: float | None = None  # 单测耗时（--durations 存在时）
 
 
 class TestRunResult(BaseModel):
@@ -133,9 +137,12 @@ class ReplayRef(BaseModel):
 
 # _evidence_for: 为一个失败/通过的目标测试绑定证据（file:line + 摘录）
 def _evidence_for(test: TestOutcome, kind: str) -> EvidenceRef:
+    excerpt = test.message.strip()[:300]
+    if test.file is not None:
+        # 结构化字段优先（T4.1 解析器供给——traceback 帧行定位，比消息正则更准）
+        return EvidenceRef(kind=kind, file=test.file, line=test.line, excerpt=excerpt)
     file_part = test.name.split("::")[0]
     line: int | None = None
-    excerpt = test.message.strip()[:300]
     match = _ASSERTION_LOC_RE.search(test.message or "")
     if match:
         file_part = match.group(0).rsplit(":", 1)[0]
