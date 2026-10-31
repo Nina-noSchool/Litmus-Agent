@@ -41,6 +41,19 @@ _RUN_TEMPLATE = (
 )
 _TARGETS_SAFE = re.compile(r"[A-Za-z0-9 ./_-]+")
 
+# 镜像内容 hash 探针：配方的 image_id 来源（T2.4 回归回放绑定）
+_INSPECT_TEMPLATE = "docker inspect __IMAGE__ --format '{{.Id}}'"
+
+
+# docker_image_id: 取镜像内容 hash（sha256:...）——同 hash = 同一执行环境
+def docker_image_id(image: str, timeout: int = 60) -> str:
+    if not _IMAGE_SAFE.fullmatch(image):
+        raise ValueError("unsafe image reference")
+    code, out, err = exec_vm(_INSPECT_TEMPLATE.replace("__IMAGE__", image), timeout=timeout)
+    if code != 0:
+        raise RuntimeError("docker inspect failed: " + err[:200])
+    return out.strip().splitlines()[-1].strip()
+
 # 容器跑测模板（T2.3 真实执行面；--network none = 运行阶段断网，T3.4 管线预演）。
 # 注意：重定向发生在宿主 shell——宿主侧路径用工作区相对路径，
 # 容器内写 /ws/pytest-raw.log，二者经 bind-mount 是同一个文件

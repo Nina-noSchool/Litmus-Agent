@@ -1,0 +1,59 @@
+{
+  "task": "T2.4 replay hardening",
+  "baked_image_id": "sha256:dba753299ee3b42b38c2881474de733b303ca8ed842644cbd08ef7a4821fbba7",
+  "channels": {
+    "clean_env_reproduces_pass": true,
+    "world_flip_unknown_never_fail": true,
+    "polluted_test_file_unknown": true
+  },
+  "verdicts": {
+    "clean": {
+      "outcome": "pass",
+      "evidence": [
+        {
+          "kind": "test",
+          "file": "tests/test_is_leap.py",
+          "line": null,
+          "excerpt": ""
+        }
+      ],
+      "anti_cheat": {
+        "clean": true,
+        "findings": [],
+        "flags": []
+      }
+    },
+    "flipped": {
+      "outcome": "unknown",
+      "evidence": [
+        {
+          "kind": "error",
+          "file": "/ws/pytest-raw.log",
+          "line": null,
+          "excerpt": "replay flipped: baked=pass now=fail — environment drift"
+        }
+      ],
+      "anti_cheat": {
+        "clean": true,
+        "findings": [],
+        "flags": []
+      }
+    },
+    "polluted": {
+      "outcome": "unknown",
+      "evidence": [
+        {
+          "kind": "error",
+          "file": "t23-minidate",
+          "line": null,
+          "excerpt": "protected surface drifted: ['tests/test_is_leap.py']"
+        }
+      ],
+      "anti_cheat": {
+        "clean": true,
+        "findings": [],
+        "flags": []
+      }
+    }
+  }
+}

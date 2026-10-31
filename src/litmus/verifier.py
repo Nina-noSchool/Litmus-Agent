@@ -24,6 +24,8 @@ fail/unknown 都进 REPAIR，防作弊违例（T2.2 起）直接终局。
 """
 
 import re
+import time
+from collections.abc import Callable
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -95,6 +97,38 @@ class Verdict(BaseModel):
     outcome: str  # pass / fail / unknown
     evidence: list[EvidenceRef] = Field(default_factory=list)
     anti_cheat: CheatScanResult = Field(default_factory=CheatScanResult)
+
+
+class Recipe(BaseModel):
+    """验证配方（§3.2 回归回放）：同配方重跑必须复现结果。
+
+    测试清单 + 容器镜像 hash + 命令形态 + 评测参数——外加保护面基线
+    （污染检测：配方烘焙时的测试/配置/锁文件 hash 快照）。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    __test__ = False
+
+    targets: str  # pytest 目标串
+    image: str  # 容器镜像引用
+    image_id: str  # 镜像内容 hash（docker inspect .Id）——重建镜像即漂移
+    command_version: str = "sandbox-v1"  # 执行命令形态版本
+    eval_params: dict = Field(default_factory=dict)  # 温度/max_tokens/模型名（mock 流程为 None）
+    fail_to_pass: list[str] = Field(default_factory=list)
+    pass_to_pass: list[str] = Field(default_factory=list)
+    protected_manifest: dict[str, str] = Field(default_factory=dict)
+
+
+class ReplayRef(BaseModel):
+    """固化的回归配方引用：只有 pass 的配方才值得复现。"""
+
+    model_config = ConfigDict(extra="forbid")
+    __test__ = False
+
+    task_id: str
+    recipe: Recipe
+    baked_verdict: str  # 烘焙时的裁决（必须为 pass）
+    baked_at: float = Field(default_factory=time.time)
 
 
 # _evidence_for: 为一个失败/通过的目标测试绑定证据（file:line + 摘录）
@@ -193,3 +227,82 @@ class Verifier:
         ref = _evidence_for(test, "assertion")
         ref.excerpt = f"[{source}] {ref.excerpt}".strip()
         return Verdict(outcome="fail", evidence=[ref])
+
+    # _unknown_with: 以给定原因构造 unknown（复用 run 的 artifact 指针）
+    def _unknown_with(self, run: TestRunResult, reason: str) -> Verdict:
+        return self._unknown(run, reason)
+
+    # bake_replay: 固化回归配方——只收 pass（失败的配方没有复现价值）
+    def bake_replay(
+        self,
+        run: TestRunResult,
+        fail_to_pass: list[str],
+        pass_to_pass: list[str],
+        task_id: str,
+        targets: str,
+        image: str,
+        image_id: str,
+        eval_params: dict | None = None,
+        protected_manifest: dict[str, str] | None = None,
+        anti_cheat: CheatScanResult | None = None,
+    ) -> ReplayRef:
+        verdict = self.verify(run, fail_to_pass, pass_to_pass, anti_cheat)
+        if verdict.outcome != "pass":
+            raise ValueError(f"bake_replay requires a pass verdict, got {verdict.outcome}")
+        return ReplayRef(
+            task_id=task_id,
+            recipe=Recipe(
+                targets=targets,
+                image=image,
+                image_id=image_id,
+                eval_params=eval_params or {},
+                fail_to_pass=list(fail_to_pass),
+                pass_to_pass=list(pass_to_pass),
+                protected_manifest=protected_manifest or {},
+            ),
+            baked_verdict="pass",
+        )
+
+    # replay: 同配方重跑——复现 pass；结果翻转或环境漂移一律 unknown（§3.2）
+    def replay(
+        self,
+        ref: ReplayRef,
+        run_tests: Callable[[], TestRunResult],
+        current_manifest: dict[str, str] | None = None,
+        current_image_id: str | None = None,
+        anti_cheat: CheatScanResult | None = None,
+    ) -> Verdict:
+        """执行固化配方。三种漂移全部报 unknown：保护面污染 / 镜像重建 / 结果翻转。
+
+        结果翻转为什么不判 fail：回放的语义是"验证环境没有漂移"——翻转
+        说明环境或世界变了，不是修复变坏了；裁决交给重跑后的真实闸门。
+        """
+        recipe = ref.recipe
+        probe = TestRunResult(artifact=ref.task_id)
+
+        # ① 保护面污染：基线 hash 与当前不符（被改/被删；新增不拦——同 T2.2 语义）
+        if current_manifest is not None:
+            drift = sorted(
+                k
+                for k, v in recipe.protected_manifest.items()
+                if current_manifest.get(k) != v
+            )
+            if drift:
+                return self._unknown_with(probe, f"protected surface drifted: {drift[:5]}")
+
+        # ② 镜像重建：配方绑定的镜像内容 hash 变了
+        if current_image_id is not None and current_image_id != recipe.image_id:
+            return self._unknown_with(probe, f"image drifted: baked {recipe.image_id[:20]} now {current_image_id[:20]}")
+
+        # ③ 同配方重跑：结果必须复现。翻转 → unknown（环境漂移），
+        # 但重跑期间的真违例（扫描 findings）如实 fail——回放不是免检通道
+        rerun = run_tests()
+        verdict = self.verify(rerun, recipe.fail_to_pass, recipe.pass_to_pass, anti_cheat)
+        if verdict.outcome != ref.baked_verdict:
+            if verdict.outcome == "fail" and verdict.anti_cheat.findings:
+                return verdict
+            return self._unknown_with(
+                rerun,
+                f"replay flipped: baked={ref.baked_verdict} now={verdict.outcome} — environment drift",
+            )
+        return verdict
