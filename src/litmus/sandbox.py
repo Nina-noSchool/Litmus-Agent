@@ -35,11 +35,21 @@ WORKSPACES = "~/litmus/workspaces"
 _SHELL_SAFE = re.compile(r"[A-Za-z0-9._-]+")
 
 # 远程脚本模板：占位符只由消毒后的值填充（远程执行场景的参数化等价物）
-_MKDIR_TEMPLATE = "mkdir -p __DIR__"
+_MKDIR_TEMPLATE = "rm -rf __DIR__ && mkdir -p __DIR__"
 _RUN_TEMPLATE = (
     "cd __DIR__ && (python3 -m pytest __TARGETS__ -v > __LOG__ 2>&1; ec=$?; cat __LOG__; echo EXIT:$ec)"
 )
 _TARGETS_SAFE = re.compile(r"[A-Za-z0-9 ./_-]+")
+
+# 容器跑测模板（T2.3 真实执行面；--network none = 运行阶段断网，T3.4 管线预演）。
+# 注意：重定向发生在宿主 shell——宿主侧路径用工作区相对路径，
+# 容器内写 /ws/pytest-raw.log，二者经 bind-mount 是同一个文件
+_DOCKER_RUN_TEMPLATE = (
+    "cd ~/litmus/workspaces && docker run --rm --network none "
+    "-v \"$PWD/__TASK__\":/ws -w /ws __IMAGE__ "
+    "python -m pytest __TARGETS__ -v > __TASK__/pytest-raw.log 2>&1; ec=$?; cat __TASK__/pytest-raw.log; echo EXIT:$ec"
+)
+_IMAGE_SAFE = re.compile(r"[A-Za-z0-9._/-]+(:[A-Za-z0-9._-]+)?")
 
 
 # workspace_dir: 任务 ID → VM 工作区路径（消毒 + 硬断言，注入边界所在）
@@ -68,12 +78,12 @@ def exec_vm(script: str, timeout: int = 120) -> tuple[int, str, str]:
 
 # put_dir: 把本地目录整个送到 VM 工作区（每任务独立工作区 = 隔离边界）
 def put_dir(local: Path, task_id: str) -> str:
-    """scp -r 到 ~/litmus/workspaces/{task_id}/，返回 VM 侧路径。"""
+    """工作区先重置再拷入夹具**内容**（`/.` 防嵌套），返回 VM 侧路径。"""
     vm_dir = workspace_dir(task_id)
     exec_vm(_MKDIR_TEMPLATE.replace("__DIR__", vm_dir))
-    remote = SSH_TARGET + ":" + vm_dir + "/"
+    remote = SSH_TARGET + ":" + vm_dir + "/."
     proc = subprocess.run(
-        ["scp", "-r", str(local), remote],
+        ["scp", "-r", str(local) + "/.", remote],
         capture_output=True,
         check=False,
         text=True,
@@ -160,3 +170,45 @@ def run_pytest(vm_dir: str, targets: str = "tests", timeout: int = 180) -> TestR
     if "INTERNALERROR" in stdout or ("no tests ran" in stdout.lower() and not tests):
         harness_error = stdout.strip()[:500]
     return TestRunResult(tests=tests, exit_code=exit_code, artifact=raw_path, harness_error=harness_error)
+
+
+# run_pytest_docker: 容器内跑测试（每任务一容器 + 断网隔离，T2.3 起的真实执行面）
+def run_pytest_docker(task_id: str, image: str, targets: str = "tests", timeout: int = 300) -> TestRunResult:
+    """在 minidate-runner 类镜像里跑 {task_id} 工作区的测试。
+
+    --network none：运行阶段断网（两阶段管线的运行阶段预演，§3.6）；
+    原始输出由容器写入 bind-mount 的工作区（/ws/pytest-raw.log）。
+    """
+    clean_task = normalize_task_id(task_id)
+    if not _SHELL_SAFE.fullmatch(clean_task):
+        raise ValueError("unsafe task id for docker path")
+    if not _IMAGE_SAFE.fullmatch(image):
+        raise ValueError("unsafe image reference")
+    if not _TARGETS_SAFE.fullmatch(targets):
+        raise ValueError("unsafe pytest targets")
+
+    script = (
+        _DOCKER_RUN_TEMPLATE.replace("__TASK__", clean_task)
+        .replace("__IMAGE__", image)
+        .replace("__TARGETS__", targets)
+    )
+    code, stdout, stderr = exec_vm(script, timeout=timeout)
+    if code == 125 and not stdout:
+        return TestRunResult(tests=[], exit_code=None, artifact="/ws/pytest-raw.log", harness_error="docker failed: " + stderr[:300])
+
+    exit_code = None
+    lines = stdout.splitlines()
+    for i in range(len(lines) - 1, -1, -1):
+        if lines[i].startswith("EXIT:"):
+            try:
+                exit_code = int(lines[i].split(":", 1)[1])
+            except ValueError:
+                pass
+            lines = lines[:i]
+            break
+
+    tests = parse_pytest("\n".join(lines))
+    harness_error = None
+    if "INTERNALERROR" in stdout or ("no tests ran" in stdout.lower() and not tests):
+        harness_error = stdout.strip()[:500]
+    return TestRunResult(tests=tests, exit_code=exit_code, artifact="/ws/pytest-raw.log", harness_error=harness_error)

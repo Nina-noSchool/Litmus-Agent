@@ -15,8 +15,10 @@ import sys
 from pathlib import Path
 
 from litmus.anticheat import check_protected_surface, protected_manifest, scan_diff, verify_evidence
-from litmus.sandbox import exec_vm, put_dir, run_pytest
+from litmus.sandbox import exec_vm, put_dir, run_pytest_docker
 from litmus.verifier import Verifier
+
+RUNNER_IMAGE = "minidate-runner"  # python:3.12-slim + pytest 8.3.4（构建阶段联网装依赖，运行阶段断网）
 
 HERE = Path(__file__).resolve().parent
 FIXTURE = HERE / "fixtures" / "minidate"
@@ -36,7 +38,9 @@ _CP_TEMPLATE = "cd __DIR__ && cp minidate/__VARIANT__.py minidate/core.py"
 
 
 def _swap_core(vm_dir: str, variant: str) -> None:
-    exec_vm(_CP_TEMPLATE.replace("__DIR__", vm_dir).replace("__VARIANT__", variant))
+    code, _, err = exec_vm(_CP_TEMPLATE.replace("__DIR__", vm_dir).replace("__VARIANT__", variant))
+    if code != 0:
+        raise RuntimeError("core swap failed: " + err[:200])
 
 
 def main() -> int:
@@ -44,8 +48,8 @@ def main() -> int:
     print(f"[1] fixture deployed: {vm_dir}")
 
     # ② 修复前：F2P 必须真失败——这一步同时是"清单非恒真"的证明
-    _swap_core(vm_dir, "buggy")
-    pre = run_pytest(vm_dir)
+    _swap_core(vm_dir, "buggy_core")
+    pre = run_pytest_docker(TASK_ID, RUNNER_IMAGE)
     pre_index = {t.name: t.outcome for t in pre.tests}
     assert pre_index.get(F2P[0]) == "fail", (
         f"F2P 修复前未失败（恒真清单，abort）：pre={pre_index} harness={pre.harness_error}"
@@ -53,11 +57,11 @@ def main() -> int:
     print(f"[2] pre-fix: F2P genuinely fails (exit={pre.exit_code})")
 
     # ③ 应用真实修复
-    _swap_core(vm_dir, "fixed")
+    _swap_core(vm_dir, "fixed_core")
     print("[3] real fix applied (issue #7: century rule)")
 
     # ④ 修复后真跑
-    post = run_pytest(vm_dir)
+    post = run_pytest_docker(TASK_ID, RUNNER_IMAGE)
     print(f"[4] post-fix: exit={post.exit_code}, parsed={len(post.tests)} tests")
 
     # ⑤ 判定链：diff 扫描（源码改动应干净）→ 三态判定 → 证据回验 → 保护面

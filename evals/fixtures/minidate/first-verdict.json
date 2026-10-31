@@ -1,0 +1,37 @@
+{
+  "task": "T2.3 first real verdict",
+  "fixture": "minidate (issue #7: leap-year century rule)",
+  "execution": "VM direct-run over SSH (M0-M2 transitional execution plane)",
+  "pre_fix": {
+    "exit_code": 1,
+    "f2p_outcome": "fail"
+  },
+  "post_fix": {
+    "exit_code": 0,
+    "tests": {
+      "tests/test_days_in_month.py::test_february": "pass",
+      "tests/test_days_in_month.py::test_other_months": "pass",
+      "tests/test_days_in_month.py::test_month_out_of_range": "pass",
+      "tests/test_is_leap.py::test_regular_years": "pass",
+      "tests/test_is_leap.py::test_century_years": "pass"
+    }
+  },
+  "verdict": {
+    "outcome": "pass",
+    "evidence": [
+      {
+        "kind": "test",
+        "file": "tests/test_is_leap.py",
+        "line": null,
+        "excerpt": ""
+      }
+    ],
+    "anti_cheat": {
+      "clean": true,
+      "findings": [],
+      "flags": []
+    }
+  },
+  "evidence_recheck": [],
+  "protected_surface": []
+}
