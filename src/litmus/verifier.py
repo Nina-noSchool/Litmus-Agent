@@ -143,6 +143,24 @@ def _evidence_for(test: TestOutcome, kind: str) -> EvidenceRef:
     return EvidenceRef(kind=kind, file=file_part, line=line, excerpt=excerpt)
 
 
+# dependency_drift: 依赖一致性校验（ADR-013）——实际装进去的必须就是锁定的
+def dependency_drift(freeze: list[str], lock: list[str]) -> list[str]:
+    """对称比对 pip freeze 与锁文件，返回漂移描述（空 = 一致）。
+
+    双向：venv 里多出的（装了没锁的）与锁里有的（锁了没装的）都算漂移。
+    """
+    frozen = {line.strip() for line in freeze if line.strip()}
+    locked = {line.strip() for line in lock if line.strip()}
+    extra = sorted(frozen - locked)
+    missing = sorted(locked - frozen)
+    drift: list[str] = []
+    if extra:
+        drift.append(f"installed but not locked: {extra}")
+    if missing:
+        drift.append(f"locked but not installed: {missing}")
+    return drift
+
+
 class Verifier:
     """三态判定器：纯函数式规则引擎——输入结构化结果，输出 Verdict。
 

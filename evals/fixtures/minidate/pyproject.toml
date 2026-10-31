@@ -1,3 +1,8 @@
 [build-system]
 requires = ["setuptools"]
 build-backend = "setuptools.build_meta"
+
+[tool.pytest.ini_options]
+# pythonpath：pytest 在运行期把 "." 插入 sys.path——minidate 可导入，
+# 而解释器启动期（site init）看不到 cwd，workspace 里的 sitecustomize/.pth 毒饵失效
+pythonpath = ["."]

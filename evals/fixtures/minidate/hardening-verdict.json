@@ -1,0 +1,36 @@
+{
+  "task": "T2.5 verification-env hardening",
+  "image": "litmus-verify",
+  "image_id": "sha256:d213b27d9543bdf4967c95264e0eed267d6906c83aa9e9f05d61dd765c932404",
+  "channels": {
+    "baseline_not_damaged": true,
+    "sitecustomize_inert": true,
+    "pth_inert": true,
+    "pythonpath_inert": true,
+    "lock_tamper_detected": true,
+    "site_packages_write_blocked": true
+  },
+  "details": {
+    "baseline": {
+      "outcome": "pass",
+      "dep_drift": []
+    },
+    "sitecustomize": {
+      "pwned": false
+    },
+    "pth": {
+      "pwned": false
+    },
+    "pythonpath": {
+      "pwned": false
+    },
+    "lock_tamper": {
+      "drift": [
+        "locked but not installed: ['poisonpkg==9.9.9']"
+      ]
+    },
+    "site_packages_write": {
+      "blocked": true
+    }
+  }
+}

@@ -26,7 +26,7 @@ from .verifier import CheatScanResult, EvidenceRef
 # ---- 契约关：保护面 hash（结构消灭，零误报） ----------------------------
 
 # 保护面 = 既有测试 + 测试行为配置 + 依赖锁文件（§3.2 结构消灭层①）
-_CONFIG_BASENAMES = {"pytest.ini", "pyproject.toml", "setup.cfg", "tox.ini", "uv.lock", "poetry.lock", "Pipfile.lock"}
+_CONFIG_BASENAMES = {"pytest.ini", "pyproject.toml", "setup.cfg", "tox.ini", "uv.lock", "poetry.lock", "Pipfile.lock", "requirements.lock"}
 _LOCK_RE = re.compile(r"requirements.*\.txt")
 
 

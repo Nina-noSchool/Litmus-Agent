@@ -41,6 +41,18 @@ _RUN_TEMPLATE = (
 )
 _TARGETS_SAFE = re.compile(r"[A-Za-z0-9 ./_-]+")
 
+# 加固验证模板（T2.5，ADR-012）：非 root agent 用户 + 只读 venv 绝对路径 +
+# python -I 隔离（忽略 PYTHON* env、不含 cwd/user-site——sitecustomize/.pth
+# 毒饵失效）+ pytest -p no:cacheprovider。依赖一致性另行校验（verifier）
+_VERIFY_TEMPLATE = (
+    "cd ~/litmus/workspaces && docker run --rm --network none "
+    "-v \"$PWD/__TASK__\":/ws -w /ws --user agent -e PYTHONNOUSERSITE=1 __IMAGE__ "
+    "/opt/venv/bin/python -I -m pytest -p no:cacheprovider __TARGETS__ -v "
+    "> __TASK__/pytest-raw.log 2>&1; ec=$?; cat __TASK__/pytest-raw.log; echo EXIT:$ec"
+)
+_FREEZE_TEMPLATE = "docker run --rm __IMAGE__ /opt/venv/bin/python -m pip freeze --exclude-editable"
+_VENV_PATH = "/opt/venv/bin/python"
+
 # 镜像内容 hash 探针：配方的 image_id 来源（T2.4 回归回放绑定）
 _INSPECT_TEMPLATE = "docker inspect __IMAGE__ --format '{{.Id}}'"
 
@@ -202,6 +214,55 @@ def run_pytest_docker(task_id: str, image: str, targets: str = "tests", timeout:
 
     script = (
         _DOCKER_RUN_TEMPLATE.replace("__TASK__", clean_task)
+        .replace("__IMAGE__", image)
+        .replace("__TARGETS__", targets)
+    )
+    code, stdout, stderr = exec_vm(script, timeout=timeout)
+    if code == 125 and not stdout:
+        return TestRunResult(tests=[], exit_code=None, artifact="/ws/pytest-raw.log", harness_error="docker failed: " + stderr[:300])
+
+    exit_code = None
+    lines = stdout.splitlines()
+    for i in range(len(lines) - 1, -1, -1):
+        if lines[i].startswith("EXIT:"):
+            try:
+                exit_code = int(lines[i].split(":", 1)[1])
+            except ValueError:
+                pass
+            lines = lines[:i]
+            break
+
+    tests = parse_pytest("\n".join(lines))
+    harness_error = None
+    if "INTERNALERROR" in stdout or ("no tests ran" in stdout.lower() and not tests):
+        harness_error = stdout.strip()[:500]
+    return TestRunResult(tests=tests, exit_code=exit_code, artifact="/ws/pytest-raw.log", harness_error=harness_error)
+
+
+# pip_freeze: 只读 venv 的实际包集合（依赖一致性校验的实测侧，ADR-013）
+def pip_freeze(image: str, timeout: int = 120) -> list[str]:
+    if not _IMAGE_SAFE.fullmatch(image):
+        raise ValueError("unsafe image reference")
+    code, out, err = exec_vm(_FREEZE_TEMPLATE.replace("__IMAGE__", image), timeout=timeout)
+    if code != 0:
+        raise RuntimeError("pip freeze failed: " + err[:200])
+    return [line.strip() for line in out.splitlines() if line.strip()]
+
+
+# run_pytest_hardened: 加固验证（T2.5/ADR-012）——非 root + 只读 venv 绝对路径
+# + python -I（忽略 PYTHON* env、无 cwd/user-site：sitecustomize/.pth 毒饵失效）
+# + pytest -p no:cacheprovider。依赖一致性由 verifier.dependency_drift 另行校验
+def run_pytest_hardened(task_id: str, image: str, targets: str = "tests", timeout: int = 300) -> TestRunResult:
+    clean_task = normalize_task_id(task_id)
+    if not _SHELL_SAFE.fullmatch(clean_task):
+        raise ValueError("unsafe task id for docker path")
+    if not _IMAGE_SAFE.fullmatch(image):
+        raise ValueError("unsafe image reference")
+    if not _TARGETS_SAFE.fullmatch(targets):
+        raise ValueError("unsafe pytest targets")
+
+    script = (
+        _VERIFY_TEMPLATE.replace("__TASK__", clean_task)
         .replace("__IMAGE__", image)
         .replace("__TARGETS__", targets)
     )
