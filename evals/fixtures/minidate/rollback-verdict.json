@@ -1,0 +1,15 @@
+{
+  "task": "T3.1 transactional rollback",
+  "baseline": "bf617662a4e2412d9ab5f7cb772dffc49eeb090a",
+  "baseline_tree": "7fcd4a261deb89035e4520ceb81cd84d790e0a35",
+  "rounds": [
+    33,
+    46
+  ],
+  "channels": {
+    "round_rollback_selective": true,
+    "full_rollback_byte_exact": true,
+    "patches_durable_on_trunk": true,
+    "per_task_ckpt_isolated": true
+  }
+}

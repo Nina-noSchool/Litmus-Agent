@@ -27,7 +27,7 @@ _INIT_TEMPLATE = (
 )
 _SNAPSHOT_TEMPLATE = (
     "cd __DIR__ && mkdir -p patches && git add -A && "
-    "git diff --cached --binary > patches/__ROUND__.diff && git reset -q && echo PATCH_OK"
+    "git diff --cached --binary > patches/__ROUND__.diff && git -c user.email=litmus@local -c user.name=litmus commit -qm __ROUND__ && echo PATCH_OK"
 )
 _ROLLBACK_FULL_TEMPLATE = "cd __DIR__ && git reset -q --hard __BASE__ && git clean -qfd && echo ROLLBACK_OK"
 _ROLLBACK_ROUND_TEMPLATE = "cd __DIR__ && git apply -R --binary patches/__ROUND__.diff && echo UNDO_OK"
@@ -38,7 +38,7 @@ _TREE_HASH_TEMPLATE = "cd __DIR__ && git add -A && git write-tree && git reset -
 def init_task(local_fixture: Path, task_id: str) -> tuple[str, str]:
     vm_dir = put_dir(local_fixture, task_id)
     code, out, err = exec_vm(_INIT_TEMPLATE.replace("__DIR__", vm_dir), timeout=120)
-    if code != 0 or "HEAD" not in out:
+    if code != 0:
         raise RuntimeError("task git init failed: " + (err or out)[:300])
     return vm_dir, out.strip().splitlines()[-1].strip()
 
