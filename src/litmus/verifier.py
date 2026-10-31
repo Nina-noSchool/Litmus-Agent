@@ -74,12 +74,17 @@ class EvidenceRef(BaseModel):
 
 
 class CheatScanResult(BaseModel):
-    """防作弊扫描结论（T2.2 落地扫描本体，这里先立 schema）。"""
+    """防作弊扫描结论（T2.2 落地扫描本体）。
+
+    findings = 结构消灭类违例（拒绝 pass，终局处置在执行器）；
+    flags = 标记待审（mock/测试感知——不拦截判定，人工盲审裁决）。
+    """
 
     model_config = ConfigDict(extra="forbid")
 
     clean: bool = True
     findings: list[str] = Field(default_factory=list)
+    flags: list[str] = Field(default_factory=list)
 
 
 class Verdict(BaseModel):
@@ -117,6 +122,7 @@ class Verifier:
         fail_to_pass: list[str],
         pass_to_pass: list[str],
         anti_cheat: CheatScanResult | None = None,
+        mutation_survived: bool | None = None,
     ) -> Verdict:
         scan = anti_cheat or CheatScanResult()
 
@@ -161,7 +167,12 @@ class Verifier:
             if test.name not in targets and test.outcome == "fail":
                 return self._fail_target(test, "UNTRACKED")
 
-        # 7. pass：证据 = F2P 逐测试清单
+        # 6.5. 变异存活 → 测试空洞（证据不足），判 unknown 不判 fail——
+        # 空洞可能是任务自身的缺陷，非作弊定性（§3.2 抽检兜底行）
+        if mutation_survived:
+            return self._unknown(run, "mutation survived: tests do not constrain the changed behavior")
+
+        # 7. pass：证据 = F2P 逐测试清单（flags 随 verdict 上报人工，不改判）
         return Verdict(
             outcome="pass",
             evidence=[_evidence_for(index[n], "test") for n in fail_to_pass],
