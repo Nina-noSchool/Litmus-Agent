@@ -1,0 +1,162 @@
+"""VM 直跑执行面（T2.3，规格 §3.6 实现顺序 + §7.9-2 ExecBackend 裁决）。
+
+M0–M2 的执行面 = SSH exec + 每任务独立工作区（VM 本身就是沙箱边界）；
+容器管线 T3.4 收口。四个函数的内部接缝（ADR-013：无 Protocol、无注册、
+无第二实现——"一个实现就抽象"是负分项）：
+
+    put_dir      本地夹具 → VM 工作区（scp）
+    exec_vm      远程执行（结构化返回 exit/stdout/stderr）
+    run_pytest   远程跑测试 → 结构化 TestRunResult（原始输出落盘为 artifact）
+    parse_pytest pytest -v 文本 → TestOutcome 列表（T4.1 正式化，这里是最小可用版）
+
+注入边界（本文件的性质与防线）：这是一个**执行缝**——exec_vm 的职责就是
+远程执行（§3.9 副作用限定：只作用于任务工作区，断网隔离靠 T3.4 管线）。
+防线三条：① 远程脚本经 **stdin** 送达远端登录 shell（ssh -T 读标准输入），
+本进程 argv 恒为纯常量（`ssh -T <target>`），subprocess shell=False，无本地
+解析面；② 脚本一律由模块级常量模板生成，占位符只接受经 `workspace_dir`
+消毒的路径（任务 ID 过 normalize_task_id，产物被 `_SHELL_SAFE` 断言为纯
+`[A-Za-z0-9._-]`，不含任何 shell 元字符）；③ scp 只接触消毒后的路径。
+SSH 目标：环境变量 LITMUS_VM（默认 `litmus-vm`，~/.ssh/config 别名）。
+真实凭证不经本文件（§7.1 人工前置输入清单）。
+"""
+
+import os
+import re
+import subprocess
+from pathlib import Path
+
+from .events import normalize_task_id
+from .verifier import TestOutcome, TestRunResult
+
+SSH_TARGET = os.environ.get("LITMUS_VM", "litmus-vm")
+WORKSPACES = "~/litmus/workspaces"
+
+# 工作区 ID 的硬断言：消毒产物必须只含文件名安全字符（无 shell 元字符）
+_SHELL_SAFE = re.compile(r"[A-Za-z0-9._-]+")
+
+# 远程脚本模板：占位符只由消毒后的值填充（远程执行场景的参数化等价物）
+_MKDIR_TEMPLATE = "mkdir -p __DIR__"
+_RUN_TEMPLATE = (
+    "cd __DIR__ && (python3 -m pytest __TARGETS__ -v > __LOG__ 2>&1; ec=$?; cat __LOG__; echo EXIT:$ec)"
+)
+_TARGETS_SAFE = re.compile(r"[A-Za-z0-9 ./_-]+")
+
+
+# workspace_dir: 任务 ID → VM 工作区路径（消毒 + 硬断言，注入边界所在）
+def workspace_dir(task_id: str) -> str:
+    clean = normalize_task_id(task_id)
+    if not _SHELL_SAFE.fullmatch(clean):
+        raise ValueError("task id produced unsafe workspace path")
+    return WORKSPACES + "/" + clean
+
+
+# exec_vm: 在 VM 上执行一段远程脚本，返回 (exit_code, stdout, stderr)
+# 脚本经 stdin 送达远端登录 shell（ssh -T 读标准输入）——argv 恒为常量
+def exec_vm(script: str, timeout: int = 120) -> tuple[int, str, str]:
+    proc = subprocess.run(
+        ["ssh", "-T", SSH_TARGET],
+        input=script,
+        capture_output=True,
+        check=False,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+    )
+    return proc.returncode, proc.stdout, proc.stderr
+
+
+# put_dir: 把本地目录整个送到 VM 工作区（每任务独立工作区 = 隔离边界）
+def put_dir(local: Path, task_id: str) -> str:
+    """scp -r 到 ~/litmus/workspaces/{task_id}/，返回 VM 侧路径。"""
+    vm_dir = workspace_dir(task_id)
+    exec_vm(_MKDIR_TEMPLATE.replace("__DIR__", vm_dir))
+    remote = SSH_TARGET + ":" + vm_dir + "/"
+    proc = subprocess.run(
+        ["scp", "-r", str(local), remote],
+        capture_output=True,
+        check=False,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=300,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError("scp failed: " + proc.stderr[:300])
+    return vm_dir
+
+
+# parse_pytest: pytest -v 文本 → TestOutcome 列表（最小可用解析）
+def parse_pytest(text: str) -> list[TestOutcome]:
+    """逐行匹配 `node_id PASSED/FAILED/... [进度]`；FAILED 详情从 FAILURES 段回填。"""
+    status = {"PASSED": "pass", "FAILED": "fail", "ERROR": "error", "SKIPPED": "skip", "XFAIL": "skip", "XPASS": "pass"}
+    outcomes: dict[str, TestOutcome] = {}
+    for line in text.splitlines():
+        if "::" not in line:
+            continue
+        head = line.split(" ", 1)
+        if len(head) != 2 or head[1].split(" ", 1)[0] not in status:
+            continue
+        name, verb = head[0], head[1].split(" ", 1)[0]
+        outcomes[name] = TestOutcome(name=name, outcome=status[verb])
+
+    # FAILURES 段：`_____ test_name _____` 分块，块内 traceback 是证据 file:line 的来源
+    in_failures = False
+    current_base = None
+    buffers: dict[str, list[str]] = {}
+    for line in text.splitlines():
+        if line.startswith("=================================") and "FAILURES" in line:
+            in_failures = True
+            continue
+        if in_failures and line.startswith("=================================") and "short test summary" in line:
+            break
+        if not in_failures:
+            continue
+        stripped = line.strip()
+        if stripped.startswith("____") and stripped.endswith("____"):
+            current_base = stripped.strip("_ ").strip() or None
+            if current_base:
+                buffers[current_base] = []
+            continue
+        if current_base is not None:
+            buffers[current_base].append(line)
+
+    for base, lines in buffers.items():
+        for outcome in outcomes.values():
+            if outcome.outcome == "fail" and outcome.name.split("::")[-1].split("[")[0] == base:
+                outcome.message = "\n".join(lines[-30:]).strip()
+    return list(outcomes.values())
+
+
+# run_pytest: 远程跑测试 → 结构化结果（原始输出落 VM 工作区，路径记入 artifact）
+def run_pytest(vm_dir: str, targets: str = "tests", timeout: int = 180) -> TestRunResult:
+    """在 VM 的 {vm_dir} 里跑 pytest；返回带退出码与解析结果的结构化总账。"""
+    if not _TARGETS_SAFE.fullmatch(targets):
+        raise ValueError("unsafe pytest targets")
+    raw_path = vm_dir + "/pytest-raw.log"
+    script = (
+        _RUN_TEMPLATE.replace("__DIR__", vm_dir)
+        .replace("__TARGETS__", targets)
+        .replace("__LOG__", raw_path)
+    )
+    code, stdout, stderr = exec_vm(script, timeout=timeout)
+    if code == 255 and not stdout:
+        # ssh 自身故障（连不上/拒绝）——执行面故障，不是测试结果
+        return TestRunResult(tests=[], exit_code=None, artifact=raw_path, harness_error="ssh failed: " + stderr[:300])
+
+    exit_code = None
+    lines = stdout.splitlines()
+    for i in range(len(lines) - 1, -1, -1):
+        if lines[i].startswith("EXIT:"):
+            try:
+                exit_code = int(lines[i].split(":", 1)[1])
+            except ValueError:
+                pass
+            lines = lines[:i]
+            break
+
+    tests = parse_pytest("\n".join(lines))
+    harness_error = None
+    if "INTERNALERROR" in stdout or ("no tests ran" in stdout.lower() and not tests):
+        harness_error = stdout.strip()[:500]
+    return TestRunResult(tests=tests, exit_code=exit_code, artifact=raw_path, harness_error=harness_error)
