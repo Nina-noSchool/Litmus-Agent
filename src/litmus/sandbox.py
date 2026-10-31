@@ -20,6 +20,8 @@ SSH 目标：环境变量 LITMUS_VM（默认 `litmus-vm`，~/.ssh/config 别名�
 真实凭证不经本文件（§7.1 人工前置输入清单）。
 """
 
+import hashlib
+import json
 import os
 import re
 import subprocess
@@ -40,6 +42,128 @@ _RUN_TEMPLATE = (
     "cd __DIR__ && (python3 -m pytest __TARGETS__ -v > __LOG__ 2>&1; ec=$?; cat __LOG__; echo EXIT:$ec)"
 )
 _TARGETS_SAFE = re.compile(r"[A-Za-z0-9 ./_-]+")
+
+# ---- 两阶段镜像管线（T3.4，§3.6）：构建阶段联网装依赖，运行阶段断网 ----
+# 基础镜像：slim + git + 专用 venv(pytest) + 非 root agent（一次性构建）
+_BASE_DOCKERFILE = (
+    "FROM python:3.12-slim\n"
+    "RUN apt-get update && apt-get install -y --no-install-recommends git "
+    "&& rm -rf /var/lib/apt/lists/*\n"
+    "RUN python -m venv /opt/venv\n"
+    "RUN /opt/venv/bin/pip install --no-cache-dir pytest==8.3.4\n"
+    "RUN /opt/venv/bin/pip freeze --exclude-editable > /opt/requirements.lock\n"
+    "RUN useradd -m -u 1000 agent\n"
+)
+# per-repo 层：依赖锁预装（构建阶段联网）——锁内容变 → 层变 → 镜像 hash 变
+_REPO_DOCKERFILE = (
+    "FROM __BASE__\n"
+    "COPY requirements.lock /opt/repo-requirements.lock\n"
+    "RUN /opt/venv/bin/pip install --no-cache-dir -r /opt/repo-requirements.lock\n"
+)
+_BUILD_DIR = "~/litmus/builds"
+_BASE_IMAGE = "litmus-base"
+_BUILD_DIR_SAFE = re.compile(r"[A-Za-z0-9._-]+")
+
+# 远程命令模板（与 run_pytest_docker 同款纪律：常量模板 + 消毒值替换）
+_BASE_BUILD_TEMPLATE = "cd __DIR__ && docker build -q -t __IMAGE__ ."
+_REPO_BUILD_TEMPLATE = _BASE_BUILD_TEMPLATE
+_INSPECT_EXISTS_TEMPLATE = "docker image inspect __IMAGE__ > /dev/null 2>&1 && echo EXISTS"
+_MKDIR_TEMPLATE2 = "mkdir -p __DIR__"
+
+
+# _write_remote: 把文本写到 VM 指定文件——内容经 stdin 送达远端 cat
+# （与 exec_vm 同款 stdin 纪律：argv 仅含消毒路径，无 shell 管道）
+def _write_remote(path: str, content: str) -> None:
+    parent = str(Path(path).parent.as_posix())
+    code, _, err = exec_vm(_MKDIR_TEMPLATE2.replace("__DIR__", parent))
+    if code != 0:
+        raise RuntimeError("remote mkdir failed: " + err[:200])
+    proc = subprocess.run(
+        ["ssh", "-T", SSH_TARGET, "cat > " + path],
+        input=content,
+        capture_output=True,
+        check=False,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=120,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError("remote write failed: " + proc.stderr[:200])
+
+
+# ensure_base_image: 基础镜像幂等构建（已有则跳过）
+def ensure_base_image() -> str:
+    code, out, _ = exec_vm(_INSPECT_EXISTS_TEMPLATE.replace("__IMAGE__", _BASE_IMAGE))
+    if "EXISTS" in out:
+        return _BASE_IMAGE
+    build_dir = _BUILD_DIR + "/base"
+    _write_remote(build_dir.replace("~", "/home/dev", 1) + "/Dockerfile", _BASE_DOCKERFILE)
+    code, _, err = exec_vm(_BASE_BUILD_TEMPLATE.replace("__DIR__", build_dir).replace("__IMAGE__", _BASE_IMAGE), timeout=600)
+    if code != 0:
+        raise RuntimeError("base image build failed: " + err[:300])
+    return _BASE_IMAGE
+
+
+# build_repo_image: per-repo 依赖预装（构建阶段联网）→ 镜像 hash 入 env_fp
+def build_repo_image(task_id: str, lock_local: Path, base: str = _BASE_IMAGE) -> tuple[str, str]:
+    """锁文件 → 专用镜像。返回 (镜像引用, 镜像内容 hash)。"""
+    clean = normalize_task_id(task_id)
+    if not _BUILD_DIR_SAFE.fullmatch(clean):
+        raise ValueError("unsafe build id")
+    if not _IMAGE_SAFE.fullmatch(base):
+        raise ValueError("unsafe base image")
+    image = "repo-" + clean
+    build_dir = _BUILD_DIR + "/" + clean
+    host_build = build_dir.replace("~", "/home/dev", 1)
+    _write_remote(host_build + "/Dockerfile", _REPO_DOCKERFILE.replace("__BASE__", base))
+    remote_lock = SSH_TARGET + ":" + host_build + "/requirements.lock"
+    proc = subprocess.run(
+        ["scp", str(lock_local), remote_lock],
+        capture_output=True,
+        check=False,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=120,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError("lock scp failed: " + proc.stderr[:200])
+    code, _, err = exec_vm(_REPO_BUILD_TEMPLATE.replace("__DIR__", build_dir).replace("__IMAGE__", image), timeout=600)
+    if code != 0:
+        raise RuntimeError("repo image build failed: " + err[:300])
+    return image, docker_image_id(image)
+
+
+# assert_offline: 运行阶段断网证明——断网容器内 pip install 必须失败（DoD）
+def assert_offline(image: str, probe_package: str = "requests") -> bool:
+    if not _IMAGE_SAFE.fullmatch(image):
+        raise ValueError("unsafe image reference")
+    code, _, _ = exec_vm(
+        "docker run --rm --network none " + image + " /opt/venv/bin/pip install --no-cache-dir " + probe_package,
+        timeout=180,
+    )
+    return code != 0  # 失败 = 断网隔离生效
+
+
+# env_fp: 环境指纹——全项目唯一权威定义（不变量 13，§7.4-13）
+def env_fp(build_script: str, lock_content: str, eval_params: dict, python_version: str) -> str:
+    """sha256(镜像构建脚本 + 依赖 lock + 评测参数 + 语言版本)。任何位置只引用不自拼。"""
+    payload = json.dumps(
+        {"build": build_script, "lock": lock_content, "params": eval_params, "py": python_version},
+        sort_keys=True,
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+# python_version: venv 解释器版本（env_fp 的语言版本分量）
+def python_version(image: str) -> str:
+    if not _IMAGE_SAFE.fullmatch(image):
+        raise ValueError("unsafe image reference")
+    code, out, err = exec_vm("docker run --rm " + image + " /opt/venv/bin/python -V", timeout=60)
+    if code != 0:
+        raise RuntimeError("python version probe failed: " + err[:200])
+    return out.strip()
 
 # 加固验证模板（T2.5，ADR-012）：非 root agent 用户 + 只读 venv 绝对路径 +
 # python -I 隔离（忽略 PYTHON* env、不含 cwd/user-site——sitecustomize/.pth

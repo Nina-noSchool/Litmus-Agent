@@ -1,0 +1,26 @@
+{
+  "task": "T3.4 two-stage pipeline",
+  "base_image": "litmus-base",
+  "repo_image": "repo-t34-minidate",
+  "image_id": "sha256:cee1ecdf2a933af4beafbd504e60f25374045f90c2830d4ccc333afe86717210",
+  "functional_reproducible_build": true,
+  "offline_isolation": true,
+  "env_fp": "574789b2f0e7ecde2a0bc71fe05f52992d1e58e36b91a1fcbd981cf60d6a4fb4",
+  "dependency_drift": [],
+  "verdict": {
+    "outcome": "pass",
+    "evidence": [
+      {
+        "kind": "test",
+        "file": "tests/test_is_leap.py",
+        "line": null,
+        "excerpt": ""
+      }
+    ],
+    "anti_cheat": {
+      "clean": true,
+      "findings": [],
+      "flags": []
+    }
+  }
+}
