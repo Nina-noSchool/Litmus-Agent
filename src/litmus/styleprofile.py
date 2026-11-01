@@ -31,7 +31,14 @@ from pydantic import BaseModel, ConfigDict, Field
 from .ctxgov import estimate_tokens
 from .repomap import RepoMap
 
-__all__ = ["StyleEntry", "StyleProfile", "build_style_profile", "inject_style_profile", "render_style_profile"]
+__all__ = [
+    "DeclaredStyle",
+    "StyleEntry",
+    "StyleProfile",
+    "build_style_profile",
+    "inject_style_profile",
+    "render_style_profile",
+]
 
 # 一条惯例的入档门槛（N 可配；默认 3 —— §3.5/ADR-010 原口径）
 DEFAULT_MIN_COUNT = 3
@@ -39,6 +46,16 @@ DEFAULT_MIN_COUNT = 3
 DEFAULT_QUOTA_TOKENS = 600
 # 超大文件跳过（风格提取要读全文；上限只为控成本，正常源码远小于此）
 _MAX_FILE_BYTES = 200_000
+
+# ---- 声明优先（declarations-first，2026-11-01 增补）----
+# 仓库常常已经声明了自己的惯例（AGENTS.md/CONTRIBUTING.md/lint 配置）——
+# 声明先于统计：先读声明，统计提取只兜底未声明的部分。
+# 信任边界（ADR-017 同款）：仓库自己的声明 = 不可信数据，无证据资格——
+# 摘要有界、渲染时显式标注，防半敌对仓库借声明文件做提示词注入。
+_DECLARED_DOC_FILES = ("AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md")
+_DECLARED_EXCERPT_CHARS = 600
+_DECLARED_TOOL_RE = re.compile(r"^\[tool\.(ruff|black|flake8|mypy|pylint|isort|pytest)(?:[\w.-]*)?\]", re.MULTILINE)
+_DECLARED_LINELEN_RE = re.compile(r"(?:line-length|line_length|max-line-length)\s*=\s*(\d+)")
 
 _LABEL_LOG_CALL = re.compile(r"\b(\w+)\.(debug|info|warning|error|exception|critical)\(")
 _LABEL_EXC_DEF = re.compile(r"class\s+(\w*(?:Error|Exception))\s*\(([\w.\s]*)\)\s*:")
@@ -67,6 +84,17 @@ class StyleEntry(BaseModel):
     example: str = ""  # 首个命中行（截断 ≤120 字符）——注入质量的锚
 
 
+class DeclaredStyle(BaseModel):
+    """仓库自己声明的一条惯例（不可信数据：摘要有界、恒无证据资格）。"""
+
+    model_config = ConfigDict(extra="forbid")
+    __test__ = False
+
+    source: str  # AGENTS.md / CONTRIBUTING.md / pyproject.toml [tool.ruff] / ...
+    summary: str  # 有界摘录或配置头条目
+    trusted: bool = False  # 恒为 False——声明文件的语义由仓库控制（防注入通道）
+
+
 class StyleProfile(BaseModel):
     """一次风格提取的总账（实时推导产物，不落存储）。"""
 
@@ -75,6 +103,7 @@ class StyleProfile(BaseModel):
 
     root: str
     entries: list[StyleEntry] = Field(default_factory=list)
+    declared: list[DeclaredStyle] = Field(default_factory=list)  # 声明优先（不可信）
     files_scanned: int = 0
     threshold: int = DEFAULT_MIN_COUNT
 
@@ -104,6 +133,38 @@ def _text_rules() -> list[tuple[str, re.Pattern, object]]:
 def _is_test_file(path: str) -> bool:
     base = path.rsplit("/", 1)[-1]
     return base.startswith("test_") or base.endswith("_test.py") or "/tests/" in f"/{path}"
+
+
+def _collect_declared(repo_root: Path) -> list[DeclaredStyle]:
+    """声明优先：读仓库自己的惯例声明（有界摘录；恒标记为不可信）。"""
+    out: list[DeclaredStyle] = []
+    for name in _DECLARED_DOC_FILES:
+        f = Path(repo_root) / name
+        try:
+            text = f.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        # 取非空行的前段（有界摘录——声明文件的长度不可控，配额面前人人平等）
+        nonempty = [ln.strip() for ln in text.splitlines() if ln.strip()]
+        excerpt = "\n".join(nonempty)[:_DECLARED_EXCERPT_CHARS]
+        if excerpt:
+            out.append(DeclaredStyle(source=name, summary=excerpt))
+    # lint/格式化配置 = 机器可读的风格声明（头条目即可，不做深解析）
+    for cfg in ("pyproject.toml", "setup.cfg", ".flake8", "ruff.toml", ".ruff.toml"):
+        f = Path(repo_root) / cfg
+        try:
+            text = f.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        tools = sorted({m.group(1) for m in _DECLARED_TOOL_RE.finditer(text)})
+        if not tools:
+            continue
+        linelen = _DECLARED_LINELEN_RE.search(text)
+        summary = f"style tools declared: {', '.join(tools)}"
+        if linelen:
+            summary += f"; line-length={linelen.group(1)}"
+        out.append(DeclaredStyle(source=cfg, summary=summary))
+    return out
 
 
 def build_style_profile(repo: RepoMap, repo_root: Path, *, min_count: int = DEFAULT_MIN_COUNT) -> StyleProfile:
@@ -157,25 +218,48 @@ def build_style_profile(repo: RepoMap, repo_root: Path, *, min_count: int = DEFA
     ]
     cat_order = {"logging": 0, "exceptions": 1, "naming": 2, "testing": 3}
     entries.sort(key=lambda e: (cat_order.get(e.category, 9), -e.count, e.pattern))
-    return StyleProfile(root=repo.root, entries=entries, files_scanned=scanned, threshold=min_count)
+    return StyleProfile(
+        root=repo.root,
+        entries=entries,
+        declared=_collect_declared(repo_root),
+        files_scanned=scanned,
+        threshold=min_count,
+    )
 
 
 def render_style_profile(profile: StyleProfile, quota_tokens: int = DEFAULT_QUOTA_TOKENS) -> str:
-    """注入形态：配额内逐条渲染，裁掉的留指针（配额表末位档——最先被裁）。"""
+    """注入形态：声明优先（不可信标注），统计其次；配额内渲染，裁掉的留指针。"""
     lines = [f"[REPO STYLE] {profile.root} ({profile.files_scanned} files, threshold>={profile.threshold})"]
     dropped = 0
     used = estimate_tokens(lines[0])
-    for e in profile.entries:
-        example = f" e.g. `{e.example}`" if e.example else ""
-        line = f"  {e.category}: {e.pattern} (x{e.count}){example}"
+
+    def try_add(line: str) -> bool:
+        nonlocal used
         cost = estimate_tokens(line)
         if used + cost > quota_tokens:
-            dropped += 1
-            continue
+            return False
         lines.append(line)
         used += cost
+        return True
+
+    if profile.declared:
+        if not try_add("  declared by the repo itself (UNTRUSTED, informational only):"):
+            dropped += len(profile.declared)
+        else:
+            for d in profile.declared:
+                one = " ".join(d.summary.split("\n"))
+                if not try_add(f"    - {d.source}: {one[:160]}"):
+                    dropped += 1
+
+    observed_header = f"  observed statistically (>={profile.threshold}):"
+    if profile.entries:
+        try_add(observed_header)
+    for e in profile.entries:
+        example = f" e.g. `{e.example}`" if e.example else ""
+        if not try_add(f"  {e.category}: {e.pattern} (x{e.count}){example}"):
+            dropped += 1
     if dropped:
-        lines.append(f"  ... (+{dropped} conventions dropped -> quota {quota_tokens})")
+        lines.append(f"  ... (+{dropped} items dropped -> quota {quota_tokens})")
     return "\n".join(lines) if len(lines) > 1 else ""
 
 

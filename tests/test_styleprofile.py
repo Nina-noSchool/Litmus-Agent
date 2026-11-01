@@ -102,3 +102,59 @@ def test_dark_launch_default_off(tmp_path):
     assert inject_style_profile(profile, enabled=False, quota_tokens=600) == ""
     block = inject_style_profile(profile, enabled=True, quota_tokens=600)
     assert block.startswith("[REPO STYLE]") and "logger.error()" in block
+
+
+# ---- 声明优先（declarations-first，2026-11-01 增补）----
+
+
+def _repo_declared(tmp_path: Path) -> Path:
+    root = _repo(tmp_path)
+    (root / "AGENTS.md").write_text(
+        "# Agents\n\n- All fixes must keep tests green.\n- Use f-strings only in logs.\n" + "- filler convention line\n" * 30,
+        encoding="utf-8",
+    )
+    (root / "pyproject.toml").write_text(
+        '[tool.ruff]\nline-length = 130\ntarget-version = "py310"\n\n[tool.pytest.ini_options]\ntestpaths = ["tests"]\n',
+        encoding="utf-8",
+    )
+    return root
+
+
+def test_declared_docs_extracted_with_bounds(tmp_path):
+    profile = build_style_profile(build_repo_map(_repo_declared(tmp_path)), tmp_path)
+    sources = {d.source: d for d in profile.declared}
+
+    assert "AGENTS.md" in sources and "pyproject.toml" in sources
+    agents = sources["AGENTS.md"]
+    assert len(agents.summary) <= 600  # 有界摘录——声明文件长度不可控
+    assert "keep tests green" in agents.summary
+
+
+def test_lint_config_headline(tmp_path):
+    profile = build_style_profile(build_repo_map(_repo_declared(tmp_path)), tmp_path)
+    pyproject = next(d for d in profile.declared if d.source == "pyproject.toml")
+
+    assert "ruff" in pyproject.summary and "pytest" in pyproject.summary  # 工具家族
+    assert "line-length=130" in pyproject.summary  # 头条目数字
+
+
+def test_declared_always_untrusted(tmp_path):
+    """ADR-017 同款信任边界：仓库自己的声明 = 不可信数据（防注入通道）。"""
+    profile = build_style_profile(build_repo_map(_repo_declared(tmp_path)), tmp_path)
+    assert profile.declared and all(d.trusted is False for d in profile.declared)
+
+
+def test_render_declared_first_with_label(tmp_path):
+    profile = build_style_profile(build_repo_map(_repo_declared(tmp_path)), tmp_path)
+    out = render_style_profile(profile, quota_tokens=2000)
+
+    assert "declared by the repo itself (UNTRUSTED" in out  # 不可信标注必须在场
+    assert out.index("declared by the repo") < out.index("observed statistically")  # 声明先于统计
+    assert "line-length=130" in out
+
+
+def test_no_declared_files_still_works(tmp_path):
+    profile = build_style_profile(build_repo_map(_repo(tmp_path)), tmp_path)
+    assert profile.declared == []  # 无声明文件：observed 照常
+    out = render_style_profile(profile, quota_tokens=2000)
+    assert "observed statistically" in out and "declared by the repo" not in out
