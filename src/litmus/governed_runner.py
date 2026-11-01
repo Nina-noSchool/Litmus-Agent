@@ -550,6 +550,17 @@ def _is_vcs(rel: str) -> bool:
     return ".git" in rel.split("/")
 
 
+# 构建产物噪声（dry-run 实证：夹具里休眠的 cpython-314.pyc 在 agent 本地跑测后
+# "消失"，差分误报删除、触发空提交崩溃）——它们是解释器的副产物，不是 agent
+# 的工作产物，双侧永远不进差分
+_NOISE_PARTS = {"__pycache__", ".pytest_cache"}
+
+
+def _is_noise(rel: str) -> bool:
+    parts = rel.split("/")
+    return any(p in _NOISE_PARTS for p in parts) or rel.endswith(".pyc")
+
+
 def _world_diff(fixture: Path, staging: Path) -> tuple[list[str], list[str]]:
     """agent 世界的差分：(变更或新增的相对路径, 夹具有而 staging 没有的相对路径)。
 
@@ -562,7 +573,7 @@ def _world_diff(fixture: Path, staging: Path) -> tuple[list[str], list[str]]:
         if not path.is_file():
             continue
         rel = path.relative_to(staging).as_posix()
-        if _is_vcs(rel):
+        if _is_vcs(rel) or _is_noise(rel):
             continue
         src = Path(fixture) / rel
         if not src.exists() or src.read_bytes() != path.read_bytes():
@@ -571,7 +582,7 @@ def _world_diff(fixture: Path, staging: Path) -> tuple[list[str], list[str]]:
         if not path.is_file():
             continue
         rel = path.relative_to(fixture).as_posix()
-        if _is_vcs(rel):
+        if _is_vcs(rel) or _is_noise(rel):
             continue
         if not (Path(staging) / rel).exists():
             deleted.append(rel)
