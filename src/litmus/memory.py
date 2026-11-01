@@ -25,19 +25,26 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import time
 from collections.abc import Callable
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from .ctxgov import estimate_tokens
+from .events import Event, StateStore
+
 __all__ = [
     "ERROR_CLASSES",
     "FailureRepairPair",
     "FeedbackEntry",
+    "InjectedMemory",
     "MemoryStore",
     "entry_key",
+    "inject_for_plan",
     "render_pair",
+    "reuse_score",
 ]
 
 # 封闭归因分类法（§3.7 四类 + permission_error 预留；budget/model 由附属统计覆盖）
@@ -269,3 +276,123 @@ class MemoryStore:
         if len(key) != 16 or any(c not in "0123456789abcdef" for c in key):
             raise ValueError(f"invalid entry key: {key!r}")
         _append_jsonl(self._tombstones_path, {"key": key, "reason": reason, "ts": time.time()})
+
+
+# ---- T5.2：PLAN 注入 + 策略复用率 ----
+
+# 复用率比对目标：.py 路径（强目标）+ 蛇形标识符（函数/变量级弱目标）——
+# 散文词没有下划线，误报面天然小；不引任何"语义相关性"判定（确定性口径）
+_TARGET_PATH_RE = re.compile(r"[\w./\\-]+\.py")
+_TARGET_IDENT_RE = re.compile(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b")
+
+
+class InjectedMemory(BaseModel):
+    """一次 PLAN 注入的账面（注入块 + 条数 + 墓碑式 key 审计链）。"""
+
+    model_config = ConfigDict(extra="forbid")
+    __test__ = False
+
+    block: str  # 注入上下文的文本（空 = 无可注入经验）
+    n: int  # 实际注入条数（配额裁剪后）
+    keys: list[str] = Field(default_factory=list)
+    dropped_quota: int = 0  # 超出配额被裁的条数
+
+
+def _targets(pair: FailureRepairPair) -> list[str]:
+    text = pair.failure_summary + " " + pair.strategy
+    return list(dict.fromkeys(_TARGET_PATH_RE.findall(text) + _TARGET_IDENT_RE.findall(text)))
+
+
+def inject_for_plan(
+    store: MemoryStore,
+    events: StateStore,
+    task_id: str,
+    *,
+    error_class: str,
+    keywords: list[str],
+    env_fp: str,
+    repo_fp: str,
+    quota_tokens: int = 1500,
+    k: int = 5,
+    authority_check: Callable[[FailureRepairPair], bool] | None = None,
+    log_path: Path | None = None,
+) -> InjectedMemory:
+    """PLAN 阶段记忆注入：Top-K 相关条目 → 配额内渲染 → **事件流留账（可审计）**。
+
+    注入本身是只读动作（无两段式），但必须在事件流留 memory_inject 账——
+    哪怕召回为 0 也记（审计完整性：'没注入'与'没记账'要可区分）。配额默认
+    1500 = 注入配额表 PLAN-③ 档。log_path 给出时登记复用率比对基准（注入
+    N 条各自指向什么目标），供任务结束后 reuse_score 计算 M/N。
+    """
+    pairs = store.recall(
+        error_class, keywords, env_fp=env_fp, repo_fp=repo_fp, k=k, authority_check=authority_check
+    )
+    kept: list[tuple[FailureRepairPair, str]] = []
+    dropped = 0
+    used = estimate_tokens(f"[MEMORY Top-K] error_class={error_class}")
+    for pair in pairs:
+        line = render_pair(pair)
+        cost = estimate_tokens(line)
+        if used + cost > quota_tokens:
+            dropped += 1
+            continue
+        kept.append((pair, line))
+        used += cost
+
+    header = f"[MEMORY Top-K] error_class={error_class}"
+    block = "\n".join([header, *(line for _, line in kept)]) if kept else ""
+    payload = {
+        "injected": len(kept),
+        "recalled": len(pairs),
+        "dropped_quota": dropped,
+        "keys": [entry_key(p) for p, _ in kept],
+    }
+    events.append(Event(task_id=task_id, state="PLAN", action="memory_inject", payload=payload))
+
+    if log_path is not None and kept:
+        _append_jsonl(
+            log_path,
+            {
+                "task_id": task_id,
+                "n": len(kept),
+                "entries": [{"key": entry_key(p), "targets": _targets(p)} for p, _ in kept],
+            },
+        )
+    return InjectedMemory(block=block, n=len(kept), keys=payload["keys"], dropped_quota=dropped)
+
+
+def reuse_score(
+    log_path: Path,
+    task_id: str,
+    edited_files: list[str],
+    edited_contents: dict[str, str] | None = None,
+    out_path: Path | None = None,
+) -> tuple[int, int] | None:
+    """策略复用率：注入 N 条 → 修复命中其指向目标 M 条，M/N 落盘（ADR-013）。
+
+    命中判定（确定性）：目标的 .py 路径精确/同名匹配改动文件，或目标标识符
+    出现在改动文件内容中。拒绝"召回精度"类同义反复指标——只数"策略指向的
+    目标被实际改动"。无注入记录的任务返回 None。
+    """
+    record = None
+    for d in _read_jsonl(Path(log_path)):
+        if d.get("task_id") == task_id:
+            record = d
+    if record is None or not record.get("n"):
+        return None
+    edited_set = set(edited_files)
+    basenames = {Path(p).name for p in edited_files}
+    contents = list((edited_contents or {}).values())
+    m = 0
+    for entry in record.get("entries", []):
+        targets = entry.get("targets", [])
+        hit = any(
+            t in edited_set or Path(t).name in basenames for t in targets if t.endswith(".py")
+        )
+        if not hit and contents:
+            hit = any(t in content for t in targets for content in contents)
+        m += 1 if hit else 0
+    n = int(record["n"])
+    if out_path is not None:
+        _append_jsonl(out_path, {"task_id": task_id, "n": n, "m": m, "ratio": m / n})
+    return (n, m)
