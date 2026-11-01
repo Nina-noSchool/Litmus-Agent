@@ -8,6 +8,7 @@
 - `tasks/{task_id}.json` — 单文件单任务（git diff 友好），schema 见
   `src/litmus/regression.py::TaskInstance`
 - `fixtures/` — 本地夹具仓（`fixture://` 协议引用；金标准测试随夹具入库）
+- `t62_assembly.py` — 组装根端到端真跑（T6.2 前置第零步，ADR-019）
 - 本文件 — 采集协议与当前进度
 
 ## 当前进度（如实）
@@ -33,6 +34,21 @@ pytest 自身硬依赖，venv 副本经 sys.modules 缓存压制 workspace 修�
 在标准管线永不可见）——都如实记录不硬凑。扩充
 需要逐仓克隆 + 逐 bug 验证（离线无 LLM 成本，但需要 VM 时间），在 T6.2
 dry-run 之前完成采集。
+
+## 组装根端到端真跑（T6.2 前置第零步，ADR-019）
+
+`t62_assembly.py`：治理层第一次整装运行——此前治理件各有单测与分件脚本
+（t23–t35 各管一段），本脚本在真实 Docker 管线上把全链接通三个剧本：
+
+| 剧本 | 链路 | 结果 |
+|---|---|---|
+| pass | ScriptedLLM 真修 issue #7 → 六态 → 世界同步 → snapshot_round → 加固跑测 | F2P 断网容器内真翻转，verdict=pass（5/5 绿） |
+| rollback | 永远修不对 → REPAIR×2 → ROLLBACK | `rollback_full` + `tree_hash` 与 baseline 相等（字节级，脚本独立复核） |
+| recovery | EDIT 中途崩溃 → 重进（TaskLock + Reconciler 对账 + resume） | 账面状态与 staging 修复都活着，续跑到 pass |
+
+全程无 API key（离线脚本驱动；真 LLM 端到端归 T6.2 dry-run）。接线清单与
+world 模型见 `src/litmus/governed_runner.py` 模块文档；证据落
+`fixtures/minidate/assembly-verdict.json`。
 
 ## 活水采集协议（防污染，参照 SWE-bench-Live / SWE-rebench）
 

@@ -67,12 +67,16 @@ class StateMachine:
         self.task_id = task_id
         self.state = initial
 
-    # from_store: 重放恢复——从事件流重建当前状态（kill -9 后从这里继续）
+    # from_store: 重放恢复——从事件流重建当前状态（kill -9 后从这里继续）。
+    # 只认 committed：intent/aborted 不是账面状态（T3.5 两段式语义）——崩溃
+    # 留在 begin/commit 之间的 intent 先由对账器处置，这里读到的才是真账
     @classmethod
     def from_store(cls, store: StateStore, task_id: str) -> "StateMachine":
         machine = cls(store, task_id)
         transitions = [
-            e for e in store.replay(task_id) if e.action == cls.TRANSITION_ACTION
+            e
+            for e in store.replay(task_id)
+            if e.action == cls.TRANSITION_ACTION and e.phase == "committed"
         ]
         if transitions:
             machine.state = State(transitions[-1].state)

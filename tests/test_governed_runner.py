@@ -1,0 +1,313 @@
+"""governed_runner（T6.2 前置第零步，ADR-019）的组装契约测试——全离线。
+
+VM 侧 I/O 经模块级名字换进程内替身（FakeVM）：init_task / snapshot_round /
+rollback_full / tree_hash / run_pytest_hardened / _sync_world——这是组装根的
+唯一接缝（无第二实现，测试替身不是实现）。其余全部走真件：verifier /
+anticheat 四关 / snapshot 守卫压缩 / repomap / styleprofile / freshness /
+taskrunner 六态 / recovery 锁与对账。
+"""
+
+import hashlib
+from pathlib import Path
+
+import pytest
+
+import litmus.governed_runner as gov
+from litmus.demo import ScriptedLLM
+from litmus.events import Event, StateStore
+from litmus.governed_runner import (
+    GovernanceHooks,
+    GovernedRunner,
+    GuardedContextManager,
+    event_summary,
+)
+from litmus.llm import LLMResponse, ToolCall
+from litmus.recovery import TaskLock
+from litmus.regression import TaskInstance
+from litmus.snapshot import is_protected, mark_protected
+from litmus.statemachine import State, StateMachine
+from litmus.verifier import TestOutcome, TestRunResult
+
+CORE_BUGGY = "def is_leap(year):\n    return year % 4 == 0\n"
+CORE_FIXED = "def is_leap(year):  # issue #7\n    return year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)\n"
+
+F2P = ["tests/test_is_leap.py::test_century_years"]
+P2P = ["tests/test_is_leap.py::test_regular_years"]
+
+TASK = TaskInstance(
+    task_id="gov-test-001",
+    repo_url="fixture://inline",
+    base_commit="baseline",
+    issue_text="Issue #7: days_in_year reports 1900 as a leap year; century rule missing.",
+    test_patch="inline:tests/",
+    fail_to_pass=F2P,
+    pass_to_pass=P2P,
+)
+
+
+def _make_fixture(tmp: Path) -> Path:
+    fx = tmp / "fixture"
+    (fx / "minidate").mkdir(parents=True)
+    (fx / "tests").mkdir()
+    (fx / "minidate" / "core.py").write_text(CORE_BUGGY, encoding="utf-8")
+    (fx / "minidate" / "fixed_core.py").write_text(CORE_FIXED, encoding="utf-8")
+    (fx / "minidate" / "__init__.py").write_text("", encoding="utf-8")
+    (fx / "tests" / "test_is_leap.py").write_text(
+        "def test_century_years():\n    assert not is_leap(1900)\n\n"
+        "def test_regular_years():\n    assert is_leap(4)\n",
+        encoding="utf-8",
+    )
+    (fx / "requirements.lock").write_text("pytest==8.3.4\n", encoding="utf-8")
+    return fx
+
+
+class FakeVM:
+    """进程内验证世界替身：文件字典 + baseline + 树哈希（与 VM 语义同构）。
+
+    run_pytest_hardened 按 staged core.py 内容出 F2P 结果——判定链
+    （缺目标 unknown / F2P fail / 全绿 pass）走的是真 Verifier。
+    """
+
+    def __init__(self) -> None:
+        self.files: dict[str, bytes] = {}
+        self.base: dict[str, bytes] = {}
+        self.patches: list[str] = []
+        self.rollbacks = 0
+        self.runs = 0
+
+    def _tree(self) -> str:
+        return hashlib.sha256(repr(sorted(self.files.items())).encode()).hexdigest()[:16]
+
+    def init_task(self, staging: Path, task_id: str) -> tuple[str, str]:
+        self.files = {
+            p.relative_to(staging).as_posix(): p.read_bytes()
+            for p in Path(staging).rglob("*")
+            if p.is_file()
+        }
+        self.base = dict(self.files)
+        return f"~/litmus/workspaces/{task_id}", "base-commit-cafe"
+
+    def sync_world(self, fixture: Path, staging: Path, vm_dir: str) -> list[str]:
+        changed, deleted = gov._world_diff(fixture, staging)
+        for rel in changed:
+            self.files[rel] = (Path(staging) / rel).read_bytes()
+        for rel in deleted:
+            self.files.pop(rel, None)
+        return [f"sync +{len(changed)} -{len(deleted)}"]
+
+    def snapshot_round(self, vm_dir: str, n: int) -> str:
+        self.patches.append(f"patch-{n}")
+        return f"--- a/x\n+++ b/x\npatch-{n}"
+
+    def rollback_full(self, vm_dir: str, base_commit: str) -> None:
+        self.files = dict(self.base)
+        self.rollbacks += 1
+
+    def tree_hash(self, vm_dir: str) -> str:
+        return self._tree()
+
+    def run_pytest_hardened(self, task_id: str, image: str, targets: str = "tests", timeout: int = 600) -> TestRunResult:
+        self.runs += 1
+        core = self.files.get("minidate/core.py", b"").decode("utf-8")
+        f2p = "pass" if "400" in core else "fail"
+        tests = [TestOutcome(name=F2P[0], outcome=f2p, file="tests/test_is_leap.py", message="century rule")]
+        tests += [TestOutcome(name=n, outcome="pass", file="tests/test_is_leap.py") for n in P2P]
+        return TestRunResult(tests=tests, exit_code=0 if f2p == "pass" else 1, artifact="/ws/pytest-raw.log")
+
+
+@pytest.fixture()
+def vm(monkeypatch):
+    fake = FakeVM()
+    monkeypatch.setattr(gov, "init_task", fake.init_task)
+    monkeypatch.setattr(gov, "snapshot_round", fake.snapshot_round)
+    monkeypatch.setattr(gov, "rollback_full", fake.rollback_full)
+    monkeypatch.setattr(gov, "tree_hash", fake.tree_hash)
+    monkeypatch.setattr(gov, "run_pytest_hardened", fake.run_pytest_hardened)
+    monkeypatch.setattr(gov, "_sync_world", fake.sync_world)
+    return fake
+
+
+def _pass_script(staging: Path, fixture: Path) -> list[LLMResponse]:
+    fixed = (fixture / "minidate" / "fixed_core.py").read_text(encoding="utf-8")
+    return [
+        LLMResponse(content="Plan: fix the century rule in minidate/core.py (add the div-400 clause)."),
+        LLMResponse(content="The repo map points at minidate/core.py; the golden tests pin the behavior."),
+        LLMResponse(
+            content="Applying the century fix.",
+            tool_calls=[
+                ToolCall(id="c1", name="write_file", arguments={"file_path": str(staging / "minidate" / "core.py"), "content": fixed})
+            ],
+        ),
+        LLMResponse(content="Fix applied: leap = div by 4 and (not div by 100 or div by 400)."),
+        LLMResponse(content="Handing over to the verification gate."),
+    ]
+
+
+def _broken_script(staging: Path) -> list[LLMResponse]:
+    """三次都修不对（每次写一个不含 400 规则的错版本）→ 预算烧尽走 ROLLBACK。"""
+    turns = [
+        LLMResponse(content="Plan: adjust the leap rule in minidate/core.py."),
+        LLMResponse(content="Locating the leap-year implementation."),
+    ]
+    for i in range(3):
+        turns.append(
+            LLMResponse(
+                content=f"Attempt {i}: tweak the leap rule.",
+                tool_calls=[
+                    ToolCall(
+                        id=f"c{i}",
+                        name="write_file",
+                        arguments={
+                            "file_path": str(staging / "minidate" / "core.py"),
+                            "content": f"def is_leap(year):\n    return year % 4 == 0  # attempt {i}\n",
+                        },
+                    )
+                ],
+            )
+        )
+        turns.append(LLMResponse(content="Edit done; handing over to verification."))
+        turns.append(LLMResponse(content="Local checks look off, but the gate decides."))
+    return turns
+
+
+def test_pass_path_end_to_end(vm, tmp_path):
+    fixture = _make_fixture(tmp_path)
+    staging = tmp_path / "staging"
+    store = tmp_path / "store"
+    gr = GovernedRunner(TASK, fixture, "img:1", ScriptedLLM(_pass_script(staging, fixture)), store, staging=staging)
+    gr.run(TASK.issue_text)
+
+    # 三态闸门真判：F2P 修复后 pass，证据与扫描干净
+    assert gr.last_verdict.outcome == "pass"
+    assert gr.last_verdict.anti_cheat.clean
+    # 六态链（committed 转移的 to-状态序列）
+    assert event_summary(store, TASK.task_id)[0] == "transitions: LOCATE -> EDIT -> TEST -> VERIFY -> DONE"
+    # 两段式：每条 committed 转移前有带世界指纹的 intent
+    events = StateStore(store).replay(TASK.task_id)
+    intents = [e for e in events if e.phase == "intent" and e.action == "transition"]
+    assert intents and all(e.payload.get("tree") for e in intents)
+    # world 记录在账（续跑的两世界锚点）
+    assert any(e.action == "world" for e in events)
+    # 状态边界快照两段式落盘（compact_for_state）
+    assert (store / TASK.task_id / "snapshots" / "pointer.json").exists()
+    # VM 侧增量补丁固化 + 世界同步把修复送达验证世界
+    assert vm.patches == ["patch-1"]
+    assert b"400" in vm.files["minidate/core.py"]
+    # 锁已释放（finally）
+    assert not (store / f"{TASK.task_id}.lock").exists()
+
+
+def test_rollback_path_with_byte_exact_proof(vm, tmp_path):
+    fixture = _make_fixture(tmp_path)
+    staging = tmp_path / "staging"
+    store = tmp_path / "store"
+    gr = GovernedRunner(
+        TASK, fixture, "img:1", ScriptedLLM(_broken_script(staging)), store,
+        staging=staging, max_repair_rounds=2,
+    )
+    gr.run(TASK.issue_text)
+
+    assert gr.last_verdict.outcome == "fail"
+    assert vm.rollbacks == 1
+    assert vm.runs == 3
+    # ROLLBACK 的字节级证明：VM 世界 tree_hash 回到 baseline
+    assert vm.tree_hash(gr.vm_dir) == gr.base_tree
+    # agent 世界同步还原：最后一次错误编辑被撤销
+    assert (staging / "minidate" / "core.py").read_text(encoding="utf-8") == CORE_BUGGY
+    # 终局账：DONE 带回滚报告（含 tree_hash 相等的明示）
+    done = [e for e in StateStore(store).replay(TASK.task_id) if e.state == "DONE"][-1]
+    assert done.payload["verdict"] == "rolled_back"
+    assert "matches" in done.payload["rollback"]
+
+
+def test_recover_settles_dangling_transition_intent(vm, tmp_path):
+    fixture = _make_fixture(tmp_path)
+    staging = tmp_path / "staging"
+    store = tmp_path / "store"
+    gr = GovernedRunner(TASK, fixture, "img:1", ScriptedLLM([]), store, staging=staging)
+
+    # 崩溃现场：一条悬挂的 transition intent（世界已吻合）
+    StateStore(store).append(
+        Event(task_id=TASK.task_id, state="LOCATE", action="transition", phase="intent",
+              payload={"tree": vm.tree_hash(gr.vm_dir)})
+    )
+    lines = gr._recover()
+    assert any("committed" in line for line in lines)
+    assert StateMachine.from_store(StateStore(store), TASK.task_id).state == State.LOCATE
+
+    # 再来一条世界不吻合的（半途世界）：按幂等表 aborted，不重放
+    StateStore(store).append(
+        Event(task_id=TASK.task_id, state="EDIT", action="transition", phase="intent",
+              payload={"tree": "deadbeef"})
+    )
+    lines = gr._recover()
+    assert any("aborted" in line for line in lines)
+    assert StateMachine.from_store(StateStore(store), TASK.task_id).state == State.LOCATE
+
+
+def test_guarded_context_takeover(vm, tmp_path):
+    fixture = _make_fixture(tmp_path)
+    staging = tmp_path / "staging"
+    store = tmp_path / "store"
+    gr = GovernedRunner(TASK, fixture, "img:1", ScriptedLLM([]), store, staging=staging)
+
+    # 接管事实：agent.context 已换成守卫替身
+    assert isinstance(gr.agent.context, GuardedContextManager)
+    msgs = gr.agent.messages
+    msgs.append({"role": "user", "content": mark_protected("SNAPSHOT", "fact-A-line\nfact-B-line")})
+    big = "\n".join("x" * 100 for _ in range(500))  # 多行巨块：~14k token，超 L4 阈值
+    msgs.append({"role": "tool", "tool_call_id": "t1", "content": big})
+    gr.agent.context.maybe_compress(msgs)
+
+    # 保护区逐字幸存；超限工具输出 L4 折叠（首尾预览 + 全文落 artifacts 换指针）
+    assert any(is_protected(m) and "fact-A-line" in m["content"] for m in msgs)
+    tool = next(m for m in msgs if m.get("role") == "tool")
+    assert "[output spilled:" in tool["content"]
+    assert len(tool["content"]) < len(big)
+    assert any((store / TASK.task_id / "artifacts").iterdir())
+
+
+def test_stage_prompt_injections(vm, tmp_path):
+    fixture = _make_fixture(tmp_path)
+    staging = tmp_path / "staging"
+    gr = GovernedRunner(TASK, fixture, "img:1", ScriptedLLM([]), tmp_path / "s1", staging=staging)
+    prompts = gr._stage_prompts()
+    # LOCATE 带 repo map 骨架（目标文件与符号在骨架里）
+    assert prompts["locate"].startswith("Locate the files relevant to this task.")
+    assert "minidate/core.py" in prompts["locate"]
+    assert "is_leap" in prompts["locate"]
+    # EDIT 带风格档案（enabled=True 兑现 ADR-018④，保护区哨兵包住）
+    assert "[PROTECTED:STYLE]" in prompts["edit"]
+    # 关闭时零注入（暗发布开关语义不变）
+    gr_off = GovernedRunner(TASK, fixture, "img:1", ScriptedLLM([]), tmp_path / "s2", staging=tmp_path / "s2-stage", style_enabled=False)
+    assert "[PROTECTED:STYLE]" not in gr_off._stage_prompts()["edit"]
+
+
+def test_hooks_freshness_gate(vm, tmp_path):
+    staging = tmp_path / "staging"
+    staging.mkdir(parents=True)
+    hooks = GovernanceHooks(staging)
+    target = staging / "minidate" / "core.py"
+    hooks.run_post("write_file", {"file_path": str(target)}, "ok")
+    hooks.run_post("read_file", {"file_path": str(target)}, "text")
+    hooks.run_post("write_file", {"file_path": str(target)}, "ok")
+    msgs: list[dict] = []
+    assert hooks.freshness.gate(msgs) is True
+    assert "[STALE CONTEXT]" in msgs[0]["content"]
+    # staging 外的路径不进账（世界边界）
+    hooks.run_post("write_file", {"file_path": "Z:/elsewhere/x.py"}, "ok")
+    assert "Z:" not in msgs[0]["content"]
+
+
+def test_lock_contention(vm, tmp_path):
+    fixture = _make_fixture(tmp_path)
+    staging = tmp_path / "staging"
+    store = tmp_path / "store"
+    lock = TaskLock(store / f"{TASK.task_id}.lock")
+    assert lock.acquire()
+    try:
+        gr = GovernedRunner(TASK, fixture, "img:1", ScriptedLLM([]), store, staging=staging)
+        with pytest.raises(RuntimeError, match="task lock held"):
+            gr.run(TASK.issue_text)
+    finally:
+        lock.release()

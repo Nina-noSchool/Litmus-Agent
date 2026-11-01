@@ -1,0 +1,75 @@
+{
+  "task": "T6.2 step-zero assembly root (ADR-019)",
+  "base_image": "litmus-base",
+  "repo_image": "repo-t62-assembly",
+  "image_id": "sha256:3a912b5365f9ecdac9c58f44a89293daed25cc678fa6ab8db7c557882686a2ec",
+  "dependency_drift": [],
+  "scenarios": [
+    {
+      "scenario": "pass",
+      "verdict": {
+        "outcome": "pass",
+        "evidence": [
+          {
+            "kind": "test",
+            "file": "tests/test_is_leap.py",
+            "line": null,
+            "excerpt": ""
+          }
+        ],
+        "anti_cheat": {
+          "clean": true,
+          "findings": [],
+          "flags": []
+        }
+      },
+      "evidence": [
+        "[pass/test] tests/test_is_leap.py "
+      ],
+      "events": [
+        "transitions: LOCATE -> EDIT -> TEST -> VERIFY -> DONE",
+        "two-phase events: 6 intents"
+      ],
+      "snapshots": [
+        "pointer.json",
+        "round-0001.json"
+      ],
+      "vm_patches": 1
+    },
+    {
+      "scenario": "rollback",
+      "last_verdict": "fail",
+      "rollback_report": "rollback_full done; tree_hash matches baseline (70df64daf5e3)",
+      "events": [
+        "transitions: LOCATE -> EDIT -> TEST -> VERIFY -> REPAIR -> EDIT -> TEST -> VERIFY -> REPAIR -> EDIT -> TEST -> VERIFY -> REPAIR -> ROLLBACK -> DONE",
+        "two-phase events: 18 intents"
+      ],
+      "repair_rounds": 2
+    },
+    {
+      "scenario": "recovery",
+      "crashed_mid_edit": true,
+      "reconcile": [],
+      "verdict": {
+        "outcome": "pass",
+        "evidence": [
+          {
+            "kind": "test",
+            "file": "tests/test_is_leap.py",
+            "line": null,
+            "excerpt": ""
+          }
+        ],
+        "anti_cheat": {
+          "clean": true,
+          "findings": [],
+          "flags": []
+        }
+      },
+      "events": [
+        "transitions: LOCATE -> EDIT -> TEST -> VERIFY -> DONE",
+        "two-phase events: 6 intents"
+      ]
+    }
+  ]
+}
