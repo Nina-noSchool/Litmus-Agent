@@ -33,6 +33,10 @@ class Config:
     temperature: float = 0.0
     max_context_tokens: int = 128_000
     provider: str = "openai"
+    # 评测预算硬顶（ADR-020）：真实口径推导 = 上界均值 ¥1.037 × 实测命中比 0.21
+    # ≈ ¥0.22/任务次 × 48 ≈ ¥10.5，cap 取 1.9× 估计；评测驱动累计真实花费达到
+    # cap 即停，达到 60%（¥12）触发降档（主评测 2 轮→1 轮，ADR-017 顺序）
+    eval_budget_cap: float = 20.0
 
     # from_env: 从环境变量读取配置，自动识别常见 key 与 provider 变量
     @classmethod
@@ -54,4 +58,5 @@ class Config:
             temperature=float(os.getenv("litmus_TEMPERATURE", "0")),
             max_context_tokens=int(os.getenv("litmus_MAX_CONTEXT", "128000")),
             provider=os.getenv("litmus_PROVIDER", "openai"),
+            eval_budget_cap=float(os.getenv("litmus_EVAL_BUDGET_CAP", "20.0")),
         )
