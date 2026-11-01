@@ -135,6 +135,9 @@ class LLM:
         self.extra = kwargs  # temperature、max_tokens 等
         self.total_prompt_tokens = 0
         self.total_completion_tokens = 0
+        # 缓存命中输入（DeepSeek 方言 prompt_cache_hit_tokens；其他提供方无此
+        # 字段按 0 计）——评测预算的真实成本口径靠它，未命中 ≈ 总输入 − 命中
+        self.total_cache_hit_tokens = 0
 
     # estimated_cost: 按累计 token 与单价估算成本，无已知价格返回 None
     @property
@@ -219,6 +222,7 @@ class LLM:
         tc_map: dict[int, dict] = {}  # 索引 -> {id, name, 参数字符串}
         prompt_tok = 0
         completion_tok = 0
+        hit_tok = 0
 
         for chunk in stream:
             # usage 在最后一个 chunk 里；getattr 式读取能安全应对
@@ -229,6 +233,7 @@ class LLM:
                 # 累加在 int + None 上炸掉
                 prompt_tok = getattr(usage, "prompt_tokens", 0) or 0
                 completion_tok = getattr(usage, "completion_tokens", 0) or 0
+                hit_tok = getattr(usage, "prompt_cache_hit_tokens", 0) or 0
 
             if not getattr(chunk, "choices", None):
                 continue
@@ -275,6 +280,7 @@ class LLM:
 
         self.total_prompt_tokens += prompt_tok
         self.total_completion_tokens += completion_tok
+        self.total_cache_hit_tokens += hit_tok
 
         return LLMResponse(
             content="".join(content_parts),
@@ -331,6 +337,7 @@ class LiteLLM(LLM):
         self.extra = kwargs
         self.total_prompt_tokens = 0
         self.total_completion_tokens = 0
+        self.total_cache_hit_tokens = 0  # 与父类同口径（DeepSeek 方言，无字段按 0）
 
     # _call_with_retry: 经 litellm 针对瞬时错误做重试（覆盖父类同签名方法）
     def _call_with_retry(self, params: dict, max_retries: int = 3):

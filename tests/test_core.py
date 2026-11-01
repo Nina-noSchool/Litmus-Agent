@@ -109,10 +109,14 @@ def test_config_from_env(monkeypatch):
     assert c.model == "test-model"
 
 
-def test_config_defaults(monkeypatch):
-    # clear relevant env vars without leaking the change into other tests
+def test_config_defaults(monkeypatch, tmp_path):
+    # clear relevant env vars without leaking the change into other tests;
+    # chdir 离开仓库根——仓库 .env（评测真键）不能污染默认值断言
     monkeypatch.delenv("litmus_MODEL", raising=False)
     monkeypatch.delenv("litmus_MAX_TOKENS", raising=False)
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.chdir(tmp_path)
 
     c = Config.from_env()
     assert c.model == "gpt-5.5"

@@ -299,6 +299,36 @@ def test_hooks_freshness_gate(vm, tmp_path):
     assert "Z:" not in msgs[0]["content"]
 
 
+def test_empty_edit_round_goes_to_gate_at_baseline(vm, tmp_path):
+    """空轮（模型只读不写）不炸 snapshot——基线树直接进闸门（dry-run 实证缺陷）。"""
+    fixture = _make_fixture(tmp_path)
+    staging = tmp_path / "staging"
+    store = tmp_path / "store"
+    script = [
+        LLMResponse(content="Plan: fix the leap rule in minidate/core.py."),
+        LLMResponse(content="Exploring the repo map and the golden tests first."),
+        LLMResponse(content="I have read the code; no edit yet this round."),
+        LLMResponse(content="Handing over to verification unchanged."),
+        LLMResponse(
+            content="Applying the fix now.",
+            tool_calls=[
+                ToolCall(id="c1", name="write_file",
+                         arguments={"file_path": str(staging / "minidate" / "core.py"), "content": CORE_FIXED})
+            ],
+        ),
+        LLMResponse(content="Fix applied."),
+        LLMResponse(content="Gate decides next."),
+    ]
+    gr = GovernedRunner(TASK, fixture, "img:1", ScriptedLLM(script), store, staging=staging)
+    gr.run(TASK.issue_text)
+
+    # 空轮被闸门按基线判 fail（F2P 恒真），第二轮真修后 pass
+    assert gr.last_verdict.outcome == "pass"
+    assert vm.patches == ["patch-2"]
+    events = StateStore(store).replay(TASK.task_id)
+    assert any(e.action == "sync" and "empty edit round" in str(e.payload) for e in events)
+
+
 def test_lock_contention(vm, tmp_path):
     fixture = _make_fixture(tmp_path)
     staging = tmp_path / "staging"

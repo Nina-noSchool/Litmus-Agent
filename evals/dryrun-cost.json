@@ -1,0 +1,29 @@
+{
+  "model": "deepseek-flash",
+  "pricing_note": "conservative upper bound: all input at uncached ¥1/M; cache-hit ¥0.02/M not counted",
+  "scenarios": [
+    {
+      "task_id": "tblib-001",
+      "verdict": "fail",
+      "error": null,
+      "wall_seconds": 913.9,
+      "prompt_tokens": 2175604,
+      "completion_tokens": 52507,
+      "cost_yuan_upper": 2.3856,
+      "vm_patches": 3
+    },
+    {
+      "task_id": "validators-003",
+      "verdict": "runner-error",
+      "error": "RuntimeError: snapshot failed: On branch master\nUntracked files:\n  (use \"git add <file>...\" to include in what will be committed)\n\tpatches/\n\nnothing added to commit but untracked files present (use \"git add\" to track)\n",
+      "wall_seconds": 203.9,
+      "prompt_tokens": 331730,
+      "completion_tokens": 9905,
+      "cost_yuan_upper": 0.3714,
+      "vm_patches": 0
+    }
+  ],
+  "per_task_cost_yuan_upper": 1.3785,
+  "full_eval_cost_yuan_upper": 115.79,
+  "suggested_eval_budget_cap_yuan": 116
+}

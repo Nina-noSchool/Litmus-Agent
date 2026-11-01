@@ -15,7 +15,8 @@ minidate.is_leap(1900) returns True. 1900 is NOT a leap year
 
 ## 布局
 
-- `minidate/core.py` — `is_leap` / `days_in_month`（缺陷所在）
+- `minidate/core.py` — `is_leap` / `days_in_month`（缺陷已在 issue #7 修复；
+  换装演示仍用成对变体 `buggy_core.py` / `fixed_core.py`）
 - `tests/test_is_leap.py` — P2P：常规年；**F2P：世纪年**（修复前必失败）
 - `tests/test_days_in_month.py` — P2P：二月与大小月
 - `conftest.py` / `pyproject.toml` — 保护面成员（契约关演示）

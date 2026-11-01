@@ -340,10 +340,21 @@ class GovernedRunner:
         store.append(
             Event(task_id=self.task_id, state="VERIFY", action="run_tests", phase="intent", payload={"round": n})
         )
-        # agent 世界 → 验证世界：世界差分镜像（增/改/删；VM 侧 git 历史保持）
-        _sync_world(self._fixture, self.staging, self.vm_dir)
-        # 增量补丁固化（VM 侧 commit；patch 拉回本地——durability 单侧，§3.3）
-        self.patches.append(snapshot_round(self.vm_dir, n))
+        # agent 世界 → 验证世界：世界差分镜像（增/改/删；VM 侧 git 历史保持）。
+        # 空轮跳过同步与补丁——模型未产出任何代码变更是合法状态（先探索后
+        # 修改），基线树直接进闸门（F2P 必 fail → 修补循环），git 不空转
+        # （dry-run 实证：validators-003 首轮纯阅读曾把 snapshot_round 炸在
+        # "nothing to commit"上）
+        changed, deleted = _world_diff(self._fixture, self.staging)
+        if changed or deleted:
+            _sync_world(self._fixture, self.staging, self.vm_dir)
+            # 增量补丁固化（VM 侧 commit；patch 拉回本地——durability 单侧，§3.3）
+            self.patches.append(snapshot_round(self.vm_dir, n))
+        else:
+            store.append(
+                Event(task_id=self.task_id, state="VERIFY", action="sync", phase="committed",
+                      payload={"round": n, "note": "empty edit round — gate runs at baseline"})
+            )
         # 加固真跑：非 root agent + python -I + 断网容器（T2.5 全链）
         run = run_pytest_hardened(self.task_id, self.image, targets=_TEST_TARGETS, timeout=_TEST_TIMEOUT)
         # 污染关：diff = 历轮真补丁拼接；契约关：保护面现状 vs 任务起点基线
@@ -516,18 +527,33 @@ class GovernedRunner:
 
 
 def _copy_tree(src: Path, dst: Path) -> None:
-    """夹具 → staging（内容拷贝，含隐藏文件；dst 可已存在）。"""
-    shutil.copytree(src, dst, dirs_exist_ok=True)
+    """夹具 → staging（内容拷贝，含隐藏文件；dst 可已存在）。
+
+    排除 .git：上游克隆的 VCS 元数据不属于任务世界——事务层在 VM 侧
+    自建 git 语义（§3.3 baseline），且 worktree 的 .git 是指向宿主路径的
+    文件，scp 上 Linux 会成为死链（t62 dry-run 实证）。
+    """
+    shutil.copytree(src, dst, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".git"))
+
+
+def _is_vcs(rel: str) -> bool:
+    return ".git" in rel.split("/")
 
 
 def _world_diff(fixture: Path, staging: Path) -> tuple[list[str], list[str]]:
-    """agent 世界的差分：(变更或新增的相对路径, 夹具有而 staging 没有的相对路径)。"""
+    """agent 世界的差分：(变更或新增的相对路径, 夹具有而 staging 没有的相对路径)。
+
+    双侧跳过 .git——VM 侧工作区的 .git 是事务层的账本，不是 agent 世界的
+    财产，差分永远不碰它（否则同步会把刚建好的 baseline 仓当删除物清掉）。
+    """
     changed: list[str] = []
     deleted: list[str] = []
     for path in sorted(Path(staging).rglob("*")):
         if not path.is_file():
             continue
         rel = path.relative_to(staging).as_posix()
+        if _is_vcs(rel):
+            continue
         src = Path(fixture) / rel
         if not src.exists() or src.read_bytes() != path.read_bytes():
             changed.append(rel)
@@ -535,6 +561,8 @@ def _world_diff(fixture: Path, staging: Path) -> tuple[list[str], list[str]]:
         if not path.is_file():
             continue
         rel = path.relative_to(fixture).as_posix()
+        if _is_vcs(rel):
+            continue
         if not (Path(staging) / rel).exists():
             deleted.append(rel)
     return changed, deleted

@@ -23,7 +23,7 @@ from litmus.events import StateStore
 from litmus.governed_runner import GovernedRunner, event_summary, evidence_lines
 from litmus.llm import LLMResponse, ToolCall
 from litmus.regression import load_tasks
-from litmus.sandbox import build_repo_image, docker_image_id, ensure_base_image, pip_freeze
+from litmus.sandbox import build_repo_image, ensure_base_image, pip_freeze
 from litmus.transactions import tree_hash
 from litmus.verifier import dependency_drift
 
@@ -52,7 +52,8 @@ def _pass_script(staging: Path) -> list[LLMResponse]:
 
 def _broken_script(staging: Path) -> list[LLMResponse]:
     """三次都修不对：整模块保留、leap 规则始终缺 400 条款 → F2P 恒 fail → 预算烧尽走 ROLLBACK。"""
-    base_core = (FIXTURE / "minidate" / "core.py").read_text(encoding="utf-8")
+    # 基准取缺陷版变体：core.py 已随 issue #7 修好，不能再当"修不好"的原料
+    base_core = (FIXTURE / "minidate" / "buggy_core.py").read_text(encoding="utf-8")
     turns = [
         LLMResponse(content="Plan: tweak the leap rule in minidate/core.py."),
         LLMResponse(content="Locating the leap-year implementation."),
@@ -156,7 +157,7 @@ def _scenario_recovery(root: Path, task, image: str) -> dict:
     assert crashed, "crash scenario did not crash"
     # 重进：两世界从事件流 world 记录恢复（staging 与 VM 工作区都不重置）
     gr2 = GovernedRunner(task, FIXTURE, image, ScriptedLLM(_resume_script()), store, staging=staging)
-    out, lines = gr2.resume(task.issue_text)
+    _out, lines = gr2.resume(task.issue_text)
     assert gr2.last_verdict.outcome == "pass", gr2.last_verdict
     return {
         "scenario": "recovery",
