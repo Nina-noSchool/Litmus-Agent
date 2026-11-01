@@ -97,6 +97,11 @@ def spill_if_large(
 # ---- pytest 输出结构化解析（§3.5：解析为 pass/fail 摘要表，不塞原始日志） ----
 
 _STATUS = {"PASSED": "pass", "FAILED": "fail", "ERROR": "error", "SKIPPED": "skip", "XFAIL": "skip", "XPASS": "pass"}
+# verbose 结果行：nodeid（可含空格，如 parametrize 的 `[0 0 * * *]`）+ 结尾 outcome 词 + 可选 `[ NN%]`。
+# 不能按首个空格切分——那会把带空格的参数 id 截断、整行作废；outcome 词锚定行尾才稳。
+_VERBOSE_LINE_RE = re.compile(
+    r"^(?P<name>\S+::.*\S)\s+(?P<verb>" + "|".join(_STATUS) + r")\s*(?:\[\s*\d+%\s*\])?\s*$"
+)
 # 证据锚点三类：E 详情行 / > 断言源行 / traceback 帧（path.py:NN）
 _E_LINE_RE = re.compile(r"^\s*E\s")
 _GT_LINE_RE = re.compile(r"^\s*>\s")
@@ -146,10 +151,10 @@ def parse_pytest_report(text: str) -> PytestReport:
             continue
         if "::" not in line:
             continue
-        head = line.split(" ", 1)
-        if len(head) != 2 or head[1].split(" ", 1)[0] not in _STATUS:
+        hit = _VERBOSE_LINE_RE.match(line)
+        if hit is None:
             continue
-        name, verb = head[0], head[1].split(" ", 1)[0]
+        name, verb = hit.group("name"), hit.group("verb")
         outcomes.setdefault(name, TestOutcome(name=name, outcome=_STATUS[verb]))
     for name, ms in durations.items():
         if name in outcomes:

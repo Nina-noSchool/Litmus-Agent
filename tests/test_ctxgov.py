@@ -131,6 +131,29 @@ def test_parse_report_structured_table():
     assert by_name["tests/test_leap.py::test_regular"].duration_ms == 0.0
 
 
+def test_parse_report_parametrized_ids_with_spaces():
+    """parametrize id 含空格（cron 表达式 `[0 0 * * *]`）——nodeid 不得被首空格截断。
+
+    采集真仓 validators-002 时踩到的缺口：旧解析按第一个空格切 name/outcome，
+    带空格的参数 id 让 outcome 词对不上、整行被静默丢弃（26 测试全蒸发）。
+    """
+    text = (
+        "tests/test_cron.py::test_returns_true_on_valid_cron[0 0 * * *] PASSED    [ 11%]\n"
+        "tests/test_cron.py::test_returns_true_on_valid_cron[0 12 * * 7] FAILED    [ 22%]\n"
+        "tests/test_cron.py::test_returns_failed_validation_on_invalid_cron[0 12 * * 8] PASSED [ 33%]\n"
+        "tests/test_leap.py::test_plain PASSED                             [100%]"
+    )
+    report = parse_pytest_report(text)
+    by_name = {t.name: t for t in report.outcomes}
+    assert set(by_name) == {
+        "tests/test_cron.py::test_returns_true_on_valid_cron[0 0 * * *]",
+        "tests/test_cron.py::test_returns_true_on_valid_cron[0 12 * * 7]",
+        "tests/test_cron.py::test_returns_failed_validation_on_invalid_cron[0 12 * * 8]",
+        "tests/test_leap.py::test_plain",
+    }
+    assert by_name["tests/test_cron.py::test_returns_true_on_valid_cron[0 12 * * 7]"].outcome == "fail"
+
+
 def test_sandbox_parse_supplies_structured_file_line():
     """sandbox 旧签名零改动地获得证据级字段（薄委托不破契约）。"""
     (failed,) = [t for t in parse_pytest(_SB_CANNED) if t.outcome == "fail"]
