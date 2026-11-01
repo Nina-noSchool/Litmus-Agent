@@ -62,7 +62,9 @@ def main() -> int:
     results = []
     for task_id, fixture, image in plan:
         task = tasks[task_id]
-        before_pt, before_ct = llm.total_prompt_tokens, llm.total_completion_tokens
+        before_pt = llm.total_prompt_tokens
+        before_ct = llm.total_completion_tokens
+        before_hit = llm.total_cache_hit_tokens
         t0 = time.time()
         gr = GovernedRunner(
             task, fixture, image, llm, root / f"store-{task_id}",
@@ -77,7 +79,11 @@ def main() -> int:
         wall = time.time() - t0
         pt = llm.total_prompt_tokens - before_pt
         ct = llm.total_completion_tokens - before_ct
-        cost = (pt * PRICE_IN_UNCACHED + ct * PRICE_OUT) / 1_000_000
+        hit = llm.total_cache_hit_tokens - before_hit
+        miss = pt - hit
+        # 真实口径：命中 ¥0.02/M + 未命中 ¥1/M + 输出 ¥4/M（谷价全表）
+        cost_real = (hit * 0.02 + miss * PRICE_IN_UNCACHED + ct * PRICE_OUT) / 1_000_000
+        cost_upper = (pt * PRICE_IN_UNCACHED + ct * PRICE_OUT) / 1_000_000
         results.append(
             {
                 "task_id": task_id,
@@ -86,34 +92,51 @@ def main() -> int:
                 "wall_seconds": round(wall, 1),
                 "prompt_tokens": pt,
                 "completion_tokens": ct,
-                "cost_yuan_upper": round(cost, 4),
+                "cache_hit_tokens": hit,
+                "cache_hit_ratio": round(hit / pt, 3) if pt else None,
+                "cost_yuan_upper": round(cost_upper, 4),
+                "cost_yuan_real": round(cost_real, 4),
                 "vm_patches": len(gr.patches),
             }
         )
         print(
             f"[run] {task_id}: verdict={verdict} wall={wall:.0f}s "
-            f"tokens={pt}/{ct} cost≤¥{cost:.3f}"
+            f"tokens={pt}/{ct} hit={hit / pt:.0%} cost≤¥{cost_upper:.3f} real≈¥{cost_real:.3f}"
         )
 
-    # 合并既有结果（同 task_id 以本次为准），均值/预算数学始终按全 3 任务算
+    # 合并既有结果（同 task_id 以本次为准），均值/预算数学始终按全 3 任务算。
+    # 真实口径（缓存命中）只在新采集器跑过的任务上有——旧条目缺字段按上界计
     out = HERE / "dryrun-cost.json"
     prev: dict = json.loads(out.read_text(encoding="utf-8")) if out.exists() else {}
     rerun_ids = {r["task_id"] for r in results}
     merged = [r for r in prev.get("scenarios", []) if r["task_id"] not in rerun_ids] + results
     merged.sort(key=lambda r: [p[0] for p in PLAN].index(r["task_id"]))
-    per_task = sum(r["cost_yuan_upper"] for r in merged) / len(merged)
-    full_eval = per_task * 84  # 12 题 × 3 轮 + OFF 臂 36 + 第三臂 12
-    cap = -(-int(full_eval * 100) // 100)  # ceil 到整元
+    per_task_upper = sum(r["cost_yuan_upper"] for r in merged) / len(merged)
+    has_real = [r for r in merged if r.get("cost_yuan_real") is not None]
+    per_task_real = sum(r["cost_yuan_real"] for r in has_real) / len(has_real) if has_real else None
+    full_upper = per_task_upper * 84  # 12 题 × 3 轮 + OFF 臂 36 + 第三臂 12
+    full_real = per_task_real * 84 if per_task_real is not None else None
+    if full_real is not None:
+        cap, basis = -(-int(full_real * 100) // 100), "real (cache-hit measured)"
+    else:
+        cap, basis = -(-int(full_upper * 100) // 100), "upper bound (no cache data)"
     report = {
         "model": cfg.model,
-        "pricing_note": "conservative upper bound: all input at uncached ¥1/M; cache-hit ¥0.02/M not counted",
+        "pricing_note": "upper: all input at uncached ¥1/M; real: hit ¥0.02/M + miss ¥1/M + output ¥4/M",
         "scenarios": merged,
-        "per_task_cost_yuan_upper": round(per_task, 4),
-        "full_eval_cost_yuan_upper": round(full_eval, 2),
+        "per_task_cost_yuan_upper": round(per_task_upper, 4),
+        "per_task_cost_yuan_real": round(per_task_real, 4) if per_task_real is not None else None,
+        "full_eval_cost_yuan_upper": round(full_upper, 2),
+        "full_eval_cost_yuan_real": round(full_real, 2) if full_real is not None else None,
         "suggested_eval_budget_cap_yuan": cap,
+        "cap_basis": basis,
     }
     out.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(f"[sum] per-task≤¥{per_task:.3f} × 84 task-runs ≈ ¥{full_eval:.2f} → EVAL_BUDGET_CAP = ¥{cap}")
+    print(
+        f"[sum] upper: per-task≤¥{per_task_upper:.3f} × 84 ≈ ¥{full_upper:.2f} | "
+        + (f"real: per-task≈¥{per_task_real:.3f} × 84 ≈ ¥{full_real:.2f} | " if full_real is not None else "")
+        + f"EVAL_BUDGET_CAP = ¥{cap} ({basis})"
+    )
     print(f"[done] {out}")
     return 0
 

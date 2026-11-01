@@ -3,6 +3,16 @@
   "pricing_note": "conservative upper bound: all input at uncached ¥1/M; cache-hit ¥0.02/M not counted",
   "scenarios": [
     {
+      "task_id": "minidate-001",
+      "verdict": "pass",
+      "error": null,
+      "wall_seconds": 279.0,
+      "prompt_tokens": 649221,
+      "completion_tokens": 17535,
+      "cost_yuan_upper": 0.7194,
+      "vm_patches": 1
+    },
+    {
       "task_id": "tblib-001",
       "verdict": "fail",
       "error": null,
@@ -23,7 +33,7 @@
       "vm_patches": 0
     }
   ],
-  "per_task_cost_yuan_upper": 1.3785,
-  "full_eval_cost_yuan_upper": 115.79,
-  "suggested_eval_budget_cap_yuan": 116
+  "per_task_cost_yuan_upper": 1.1588,
+  "full_eval_cost_yuan_upper": 97.34,
+  "suggested_eval_budget_cap_yuan": 98
 }

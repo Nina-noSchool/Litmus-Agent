@@ -278,6 +278,10 @@ def test_stage_prompt_injections(vm, tmp_path):
     assert "is_leap" in prompts["locate"]
     # EDIT 带风格档案（enabled=True 兑现 ADR-018④，保护区哨兵包住）
     assert "[PROTECTED:STYLE]" in prompts["edit"]
+    # 话痨治理：三个阶段提示词都带硬限（dry-run 实证输出 ≈ 一半墙钟）
+    assert prompts["locate"].count("at most two sentences") == 1
+    assert prompts["edit"].count("at most two sentences") == 1
+    assert prompts["test"].count("at most two sentences") == 1
     # 关闭时零注入（暗发布开关语义不变）
     gr_off = GovernedRunner(TASK, fixture, "img:1", ScriptedLLM([]), tmp_path / "s2", staging=tmp_path / "s2-stage", style_enabled=False)
     assert "[PROTECTED:STYLE]" not in gr_off._stage_prompts()["edit"]

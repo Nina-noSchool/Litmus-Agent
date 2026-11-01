@@ -77,6 +77,13 @@ from .verifier import CheatScanResult, Verdict, Verifier
 # 上下文配额（§3.5 配额表）：repo map 骨架 = LOCATE 附加 3k；风格档案 = EDIT-④ ≤600
 _REPOMAP_BUDGET = 3_000
 _STYLE_QUOTA = 600
+# 话痨治理（dry-run 实证：tblib 输出 52.5k tokens ≈ 一半墙钟；dsh 同款纪律）——
+# 阶段报告硬限两句，细节的合法容器是工具调用不是散文。此行属于治理层
+# prompt，成绩跑前冻结（run_config 指纹经 Git SHA 自动绑定）
+_TERSINESS = (
+    "Report briefly: at most two sentences per stage. "
+    "Details belong in tool calls, not in prose."
+)
 # pytest 目标 = 全量 tests：判定器规则 6（清单外失败）依赖全量结果，不止 F2P+P2P
 _TEST_TARGETS = "tests"
 _TEST_TIMEOUT = 600
@@ -459,12 +466,15 @@ class GovernedRunner:
         locate = (
             "Locate the files relevant to this task.\n\n"
             + skeleton(self._repo, budget_tokens=_REPOMAP_BUDGET)
+            + "\n\n"
+            + _TERSINESS
         )
         edit = "Apply the fix now."
         style = inject_style_profile(self._profile, enabled=self._style_enabled, quota_tokens=self._style_quota)
         if style:
             edit = edit + "\n\n" + mark_protected("STYLE", style)
-        return {"locate": locate, "edit": edit}
+        edit = edit + "\n\n" + _TERSINESS
+        return {"locate": locate, "edit": edit, "test": "Run the tests now.\n\n" + _TERSINESS}
 
     # ---- 入口 ----
 
