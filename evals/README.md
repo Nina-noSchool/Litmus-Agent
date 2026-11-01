@@ -18,9 +18,10 @@
 | 2 | tblib-001 | python-tblib #85（TimeoutError 可选属性序列化，2025-11 修复，3.2.2 发布） | ✅ 首个真 OSS 全协议采集（P2P 两遍交集 60 条 + 防恒真 fail 实证） |
 | 3 | validators-001 | validators ISIN 校验位恒真（2026-06 修复，0.36.0 发布；恒真陷阱样本） | ✅ P2P 824 条（含 test patch 增删参口径修正）+ 防恒真 3 参数 fail 实证 |
 | 4 | validators-002 | validators cron day-of-week 7（POSIX 语义修正，0.36.0 发布） | ✅ P2P 940 条 + 防恒真 3 参数 fail 实证；连带修复解析器带空格 parametrize id 缺口 |
-| 5-20 | **待采集** | 活水协议（见下） | 自采脚本就绪（`litmus.regression`），逐个走 F2P 防恒真验证后入库 |
+| 5 | pendulum-001 | pendulum zh locale diff_for_humans KeyError（PR #1001，2026-09 合入） | ✅ P2P 1842 条（最大测试套）+ 防恒真 fail 实证；Rust 扩展 fallback 验证 |
+| 6-20 | **待采集** | 活水协议（见下） | 自采脚本就绪（`litmus.regression`），逐个走 F2P 防恒真验证后入库 |
 
-**口径诚实**：10–20 个的任务量是 T6.2 主评测的规模前提；当前 4/10。扩充
+**口径诚实**：10–20 个的任务量是 T6.2 主评测的规模前提；当前 5/10。扩充
 需要逐仓克隆 + 逐 bug 验证（离线无 LLM 成本，但需要 VM 时间），在 T6.2
 dry-run 之前完成采集。
 
