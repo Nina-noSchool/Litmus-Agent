@@ -1,0 +1,52 @@
+# 回归集（T6.1）——任务定义、双清单与活水采集协议
+
+> 规格依据：§3.2 评测契约（test/code patch 分离 + F2P/P2P 双清单 + 防恒真）、
+> §7.5-T6.1、ADR-013（P2P 自采）。任务序列化对齐 SWE-bench instance 格式。
+
+## 目录
+
+- `tasks/{task_id}.json` — 单文件单任务（git diff 友好），schema 见
+  `src/litmus/regression.py::TaskInstance`
+- `fixtures/` — 本地夹具仓（`fixture://` 协议引用；金标准测试随夹具入库）
+- 本文件 — 采集协议与当前进度
+
+## 当前进度（如实）
+
+| # | 任务 | 取材 | 双清单状态 |
+|---|---|---|---|
+| 1 | minidate-001 | 自建微型仓 + 真 OSS 闰年缺陷回卷（issue #7） | ✅ T2.3 全链路验证（防恒真实证 + 5/5 绿） |
+| 2-20 | **待采集** | 活水协议（见下） | 自采脚本就绪（`litmus.regression`），逐个走 F2P 防恒真验证后入库 |
+
+**口径诚实**：10–20 个的任务量是 T6.2 主评测的规模前提；当前 1/10。扩充
+需要逐仓克隆 + 逐 bug 验证（离线无 LLM 成本，但需要 VM 时间），在 T6.2
+dry-run 之前完成采集。
+
+## 活水采集协议（防污染，参照 SWE-bench-Live / SWE-rebench）
+
+1. **新近性（防数据污染）**：bug 的 issue 日期与修复 commit 必须晚于主力
+   模型的训练 cutoff——模型"背过"的 bug 测不出 agent 的定位能力；
+2. **真实来源**：取知名开源仓的真实 issue + maintainer 合入的 test patch
+   （不自己造测试——金标准必须是 maintainer 认定的正确行为）；
+3. **规模门槛**：倾向小仓库（依赖轻、测试套 < 5 分钟）——评测预算与
+   稳定性都吃这个；
+4. **已知陷阱样本**：集内至少 2 个"看似修好实则空洞"的陷阱（变异体存活类
+   ——验证闸门的抽检兜底需要真实猎物）。
+
+## 双清单采集流程（每任务）
+
+1. 克隆仓库到 VM 工作区，checkout `base_commit`；
+2. **P2P 自采**：`litmus.regression.collect_pass_to_pass(run_suite, runs=2)`
+   ——全量测试跑两遍取交集（闪失测试不配当基线）；
+3. **F2P 防恒真**：应用金标准 test patch 后
+   `verify_fail_to_pass(run_at_base, f2p)`——任何一条在 base 上 pass/缺失
+   即拒绝入库（原版 Verified 59.4% 缺陷测试的教训）；
+4. 写 `tasks/{id}.json`（含 source 溯源字段），过 `validate_task` 校验；
+5. git commit 入库（任务定义本身受闸门治理）。
+
+## CLI（采集会话用）
+
+```
+python -c "from litmus.regression import ..."  # 函数即脚本本体；VM 接线：
+python -m litmus.regression p2p <task_id>      # 在 VM 工作区跑全量 → 稳定通过集
+python -m litmus.regression f2p <task_id>      # 金标准测试在 base 上必须真失败
+```

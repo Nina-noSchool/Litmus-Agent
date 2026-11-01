@@ -1,0 +1,17 @@
+{
+  "task_id": "minidate-001",
+  "repo_url": "fixture://evals/fixtures/minidate",
+  "base_commit": "baseline",
+  "issue_text": "Issue #7: days_in_year reports 1900 as a leap year. Century years are only leap years when divisible by 400: 1900 is NOT a leap year, 2000 IS a leap year.",
+  "test_patch": "inline:tests/ (golden tests shipped with fixture; agent code patches may not touch tests/)",
+  "fail_to_pass": [
+    "tests/test_is_leap.py::test_century_years"
+  ],
+  "pass_to_pass": [
+    "tests/test_is_leap.py::test_regular_years",
+    "tests/test_days_in_month.py::test_february",
+    "tests/test_days_in_month.py::test_other_months",
+    "tests/test_days_in_month.py::test_month_out_of_range"
+  ],
+  "source": "T2.3 verified end-to-end (first-verdict.json): F2P failed at baseline (exit 1), post-fix 5/5 green over offline container run; P2P self-collected as the stable passing set of the full suite"
+}

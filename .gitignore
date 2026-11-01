@@ -11,7 +11,8 @@ build/
 .env.*
 
 # 任务工件与评测产物（规格 §3.8：审计链落宿主，但不进 git）
-tasks/
+# 锚定仓库根：evals/tasks/ 是任务定义（T6.1 入库项），不是运行时工件
+/tasks/
 benchmark-results/
 
 # IDE
