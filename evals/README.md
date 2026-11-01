@@ -21,9 +21,11 @@
 | 5 | pendulum-001 | pendulum zh locale diff_for_humans KeyError（PR #1001，2026-09 合入） | ✅ P2P 1842 条（最大测试套）+ 防恒真 fail 实证；Rust 扩展 fallback 验证 |
 | 6 | dateutil-001 | dateutil relativedelta yearday=366 闰年错位（2026-11-01 合入，4.0.0 发布） | ✅ P2P 5052/5242（最大套）+ 防恒真 [2000]/[2024] fail 实证；skip/环境性失败如实排除 |
 | 7 | validators-003 | validators slug 尾换行（`$`→`fullmatch` 锚定，0.36.0 发布） | ✅ P2P 1024 + 防恒真 fail 实证（兼 match(value.strip()) 变异体杀手） |
-| 8-20 | **待采集** | 活水协议（见下） | 自采脚本就绪（`litmus.regression`），逐个走 F2P 防恒真验证后入库 |
+| 8 | click-001 | click Sentinel 成员 copy/deepcopy/pickle 身份保持（2026-08 合入） | ✅ P2P 1966/1999（pager/termui 环境性失败如实排除）+ 防恒真 3 pickle fail 实证 |
+| 9 | mdit-001 | markdown-it-py html_block/heading EOF IndexError（PR #416，2026-09 合入） | ✅ P2P 989/989 全绿 + 防恒真 2 崩溃回归 fail 实证 |
+| 10-20 | **待采集** | 活水协议（见下） | 自采脚本就绪（`litmus.regression`），逐个走 F2P 防恒真验证后入库 |
 
-**口径诚实**：10–20 个的任务量是 T6.2 主评测的规模前提；当前 7/10。采集
+**口径诚实**：10–20 个的任务量是 T6.2 主评测的规模前提；当前 9/10。采集
 闸门两次自动拦截不合格候选：packaging hash/eq 修复实为回归守卫（base 上
 金标准即 pass，防恒真不过）；packaging/pluggy 整仓不可判定（被测库是
 pytest 自身硬依赖，venv 副本经 sys.modules 缓存压制 workspace 修复，修复
