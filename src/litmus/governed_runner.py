@@ -210,6 +210,7 @@ class GovernedRunner:
         max_repair_rounds: int = 3,
         style_enabled: bool = True,
         style_quota: int = _STYLE_QUOTA,
+        adjudication: str = "gated",
     ):
         self.task = task
         self.task_id = task.task_id
@@ -220,6 +221,11 @@ class GovernedRunner:
         self._fixture = Path(fixture)
         self._style_enabled = style_enabled
         self._style_quota = style_quota
+        # 裁决开关（ADR-012 OFF 臂）：gated = 闸门全开；off = 关闭 Verifier 裁决权——
+        # 模型自述完成即终止（verify=None → TaskRunner 默认放行），治理层的其余部分
+        # （压缩/注入/账本）保持不变——双臂唯一差异就是裁决权，消融才干净
+        assert adjudication in ("gated", "off"), f"unknown adjudication: {adjudication}"
+        self.adjudication = adjudication
 
         # agent 世界：staging（未给 = 临时目录；给出 = 指定位置——测试与续跑用）
         self.staging = (
@@ -397,6 +403,28 @@ class GovernedRunner:
 
     # ---- ROLLBACK 执行器（②）----
 
+    def verify_final(self) -> Verdict:
+        """OFF 臂的事后 ground truth（ADR-012）：同步现状 → 加固真跑 → 三态判定。
+
+        任务已按自述终止，本方法只产出证据不改任务状态；结果以 ground_truth
+        事件入账。不做防作弊扫描入账——OFF 臂的度量是假成功率，不是防作弊。
+        """
+        _sync_world(self._fixture, self.staging, self.vm_dir)
+        run = run_pytest_hardened(self.task_id, self.image, targets=_TEST_TARGETS, timeout=_TEST_TIMEOUT)
+        verdict = Verifier().verify(run, self.task.fail_to_pass, self.task.pass_to_pass)
+        StateStore(self.store_dir).append(
+            Event(
+                task_id=self.task_id,
+                state="DONE",
+                action="ground_truth",
+                phase="committed",
+                payload={"verdict": verdict.outcome, "tests": len(run.tests)},
+            )
+        )
+        self.last_verdict = verdict
+        self.last_run = run
+        return verdict
+
     def _rollback(self) -> str:
         """预算烧尽的兑现：VM 侧 rollback_full + agent 世界夹具还原 + 字节级证明。"""
         rollback_full(self.vm_dir, self.base_commit)
@@ -492,7 +520,7 @@ class GovernedRunner:
                 self.agent,
                 StateStore(self.store_dir),
                 self.task_id,
-                verify=self._verify,
+                verify=self._verify if self.adjudication == "gated" else None,
                 max_repair_rounds=self.max_repair_rounds,
                 stage_prompts=self._stage_prompts(),
                 on_state=self._on_state,

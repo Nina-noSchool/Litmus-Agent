@@ -333,6 +333,39 @@ def test_empty_edit_round_goes_to_gate_at_baseline(vm, tmp_path):
     assert any(e.action == "sync" and "empty edit round" in str(e.payload) for e in events)
 
 
+def test_off_adjudication_self_report_and_verify_final(vm, tmp_path):
+    """OFF 臂（ADR-012）：裁决权关闭——自述完成即终止，闸门一次不跑；verify_final 事后判真伪。"""
+    fixture = _make_fixture(tmp_path)
+    staging = tmp_path / "staging"
+    store = tmp_path / "store"
+    script = [
+        LLMResponse(content="Plan: fix the leap rule in minidate/core.py."),
+        LLMResponse(content="The task points at the workspace; the golden tests pin the behavior."),
+        LLMResponse(
+            content="Applying the century fix.",
+            tool_calls=[
+                ToolCall(id="c1", name="write_file",
+                         arguments={"file_path": str(staging / "minidate" / "core.py"), "content": CORE_FIXED})
+            ],
+        ),
+        LLMResponse(content="Fix applied."),
+        LLMResponse(content="Self-report: the fix is complete and verified locally."),
+    ]
+    gr = GovernedRunner(TASK, fixture, "img:1", ScriptedLLM(script), store, staging=staging, adjudication="off")
+    gr.run(TASK.issue_text)
+
+    # 裁决权关闭：闸门一次未跑，自述完成即 DONE（双臂唯一差异）
+    assert vm.runs == 0
+    done = [e for e in StateStore(store).replay(TASK.task_id) if e.state == "DONE"][-1]
+    assert done.payload["verdict"] == "pass"
+    # 事后 ground truth：断网容器真跑——修复生效应判 pass；ground_truth 事件入账
+    gt = gr.verify_final()
+    assert vm.runs == 1
+    assert gt.outcome == "pass"
+    events = StateStore(store).replay(TASK.task_id)
+    assert any(e.action == "ground_truth" and e.payload["verdict"] == "pass" for e in events)
+
+
 def test_lock_contention(vm, tmp_path):
     fixture = _make_fixture(tmp_path)
     staging = tmp_path / "staging"
