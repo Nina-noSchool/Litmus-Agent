@@ -131,3 +131,13 @@ def test_minidate_001_registered_and_valid():
     ]
     assert task.repo_url.startswith("fixture://")  # 本地夹具协议
     assert "T2.3" in task.source  # 溯源字段指向验证记录
+
+
+def test_minidate_001_baseline_is_buggy():
+    # 基线契约：夹具 core.py 必须是缺陷版，否则 F2P 恒真（issue #7 在起点就已修好）。
+    # 回归事故：032e83f 顺手把 core.py 换回了修复版，F2P 静默失效。
+    d = _REPO_EVALS / "fixtures" / "minidate" / "minidate"
+    baseline = (d / "core.py").read_bytes()
+    assert baseline == (d / "buggy_core.py").read_bytes()  # 与缺陷版逐字节相同
+    assert baseline != (d / "fixed_core.py").read_bytes()
+    assert b"% 400" not in baseline  # 世纪年规则不得出现在基线里

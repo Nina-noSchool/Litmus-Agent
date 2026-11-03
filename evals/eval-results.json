@@ -1,0 +1,34 @@
+{
+ "run_config": {
+  "git_sha": "c10f3181ef2cf1c9c0e5f471ce312dc1727d65e5",
+  "regression_hash": "164fc0024f0e4c29",
+  "model": "deepseek-flash",
+  "temperature": 0.0,
+  "max_tokens": 4096,
+  "max_repair_rounds": 2,
+  "adjudication_note": "on=gate; off=ADR-012 self-report; third=upstream ungoverned"
+ },
+ "budget": {
+  "real_total": 0.21569364000000002,
+  "downshifted": false,
+  "stopped": false
+ },
+ "units": [
+  {
+   "unit": "off/minidate-001/r1",
+   "arm": "off",
+   "task_id": "minidate-001",
+   "round": "r1",
+   "error": null,
+   "wall_seconds": 299.4,
+   "prompt_tokens": 431981,
+   "completion_tokens": 14040,
+   "cache_hit_tokens": 376448,
+   "cost_yuan_real": 0.1192,
+   "budget_real_total": 0.1192,
+   "gate_verdict": "self_reported",
+   "ground_truth": "pass",
+   "vm_patches": 0
+  }
+ ]
+}

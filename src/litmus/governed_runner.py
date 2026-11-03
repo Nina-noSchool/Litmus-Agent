@@ -560,6 +560,11 @@ class GovernedRunner:
 
     _runner: TaskRunner | None = None
 
+    @property
+    def repair_rounds(self) -> int:
+        """修补轮数（组装根对外暴露：驱动记账读这里）。"""
+        return self._runner.repair_rounds if self._runner is not None else 0
+
 
 # ---- 世界同步（验证世界的入口收口；单测在此换假件）----
 

@@ -366,6 +366,13 @@ def test_off_adjudication_self_report_and_verify_final(vm, tmp_path):
     assert any(e.action == "ground_truth" and e.payload["verdict"] == "pass" for e in events)
 
 
+def test_repair_rounds_property_exposed(vm, tmp_path):
+    """组装根对外暴露修补轮数（驱动记账读这里——首轮评测实测缺陷）。"""
+    fixture = _make_fixture(tmp_path)
+    gr = GovernedRunner(TASK, fixture, "img:1", ScriptedLLM([]), tmp_path / "s", staging=tmp_path / "st")
+    assert gr.repair_rounds == 0  # 未开跑时为 0，不抛 AttributeError
+
+
 def test_lock_contention(vm, tmp_path):
     fixture = _make_fixture(tmp_path)
     staging = tmp_path / "staging"
