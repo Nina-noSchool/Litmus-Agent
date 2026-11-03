@@ -85,7 +85,7 @@ def _units(rounds: int) -> list[str]:
     return units
 
 
-def _run_on(task, fixture, image, llm, store, rounds: int) -> dict:
+def _run_on(task, fixture, image, llm, store) -> dict:
     gr = GovernedRunner(task, fixture, image, llm, store, max_repair_rounds=MAX_REPAIR_ROUNDS)
     gr.run(task.issue_text)
     verdict = gr.last_verdict.outcome if gr.last_verdict else "no-verdict"
