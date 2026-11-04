@@ -577,7 +577,8 @@ def _copy_tree(src: Path, dst: Path) -> None:
     自建 git 语义（§3.3 baseline），且 worktree 的 .git 是指向宿主路径的
     文件，scp 上 Linux 会成为死链（t62 dry-run 实证）。
     """
-    shutil.copytree(src, dst, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".git"))
+    shutil.copytree(src, dst, dirs_exist_ok=True,
+                    ignore=shutil.ignore_patterns(".git", "__pycache__", ".pytest_cache", ".venv", ".benchmarks"))
 
 
 def _is_vcs(rel: str) -> bool:
