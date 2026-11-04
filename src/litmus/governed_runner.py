@@ -46,6 +46,7 @@ run_pytest_hardened/_sync_world），这是唯一接缝，无第二实现。
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
@@ -675,3 +676,70 @@ def event_summary(store_dir: Path, task_id: str) -> list[str]:
     chain = [e.state for e in events if e.action == "transition" and e.phase == "committed"]
     intents = sum(1 for e in events if e.phase == "intent")
     return [f"transitions: {' -> '.join(chain)}", f"two-phase events: {intents} intents"]
+
+
+def _safe_join(root: Path, *parts: str) -> Path:
+    p = Path(os.path.realpath(os.path.join(root, *parts)))
+    assert str(p).startswith(str(Path(os.path.realpath(root)))), "path escape"
+    return p
+
+
+# conftest 注入块（src 布局任务的 src 导入路径——组装根的标准化模板）
+_CONFTEST_INJECT = (
+    "import sys\n"
+    "from pathlib import Path\n"
+    "\n"
+    "sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'src'))\n"
+    "\n"
+)
+
+
+def restore_base(task: TaskInstance, base_dir: Path, conftest_template: Path | None = None) -> list[str]:
+    """基底契约恢复（每个单元开工前调用）：回到 base_commit + 金标准 test_patch。
+
+    基底目录是采集遗留的可复用模板，但 agent 会探索到它并直接修改——首轮
+    评测实证：5 个基底被改出 M 标记（包括测试文件本身），被污染的模板会毒化
+    后续所有单元（on/r2 复制到已修复的基线 = 任务失效）。恢复三步：reset 到
+    base_commit → 应用金标准 test_patch → conftest 注入（src 布局）。
+    """
+    log: list[str] = []
+    base = _safe_join(Path(base_dir).parent, Path(base_dir).name)
+
+    def _run(cmd: list[str]) -> tuple[int, str]:
+        r = subprocess.run(cmd, check=False, cwd=str(base), capture_output=True, text=True, shell=False,
+                           encoding="utf-8", errors="replace")
+        return r.returncode, (r.stdout + r.stderr).strip()
+
+    _rc, out = _run(["git", "reset", "--hard", "HEAD"])
+    log.append("reset: " + (out.splitlines()[-1][:50] if out else "ok"))
+    tp = task.test_patch
+    if tp and not tp.startswith("inline:"):
+        r = subprocess.run(["git", "apply", "--whitespace=nowarn", "-"], check=False, cwd=str(base), input=tp,
+                           capture_output=True, text=True, encoding="utf-8", errors="replace")
+        log.append("test_patch: " + ("OK" if r.returncode == 0 else "FAIL " + (r.stdout + r.stderr)[:160]))
+    if os.path.isdir(_safe_join(base, "src")):
+        cpath = _safe_join(base, "tests", "conftest.py")
+        _, tracked = _run(["git", "ls-files", "tests/conftest.py"])
+        cur = cpath.read_text(encoding="utf-8", errors="replace") if cpath.exists() else ""
+        if "sys.path.insert" in cur:
+            log.append("conftest: 保留")
+        elif tracked.strip():
+            pkg = min(os.listdir(_safe_join(base, "src")))
+            marker = f"import {pkg}"
+            out_lines, done = [], False
+            for x in cpath.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True):
+                if (not done) and x.startswith(marker):
+                    out_lines.append(_CONFTEST_INJECT)
+                    done = True
+                out_lines.append(x)
+            if not done:
+                out_lines.append("\n" + _CONFTEST_INJECT)
+            cpath.write_text("".join(out_lines), encoding="utf-8")
+            log.append("conftest: 包导入前插入")
+        elif conftest_template is not None and Path(conftest_template).exists():
+            shutil.copyfile(Path(conftest_template), cpath)
+            log.append("conftest: 模板复制")
+        else:
+            cpath.write_text(_CONFTEST_INJECT, encoding="utf-8")
+            log.append("conftest: 内置注入")
+    return log

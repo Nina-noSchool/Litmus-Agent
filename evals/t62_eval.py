@@ -167,6 +167,8 @@ def main() -> int:
             continue
 
         task, fixture, image = tasks[tid]
+        # 基底契约恢复（每单元）：agent 会探索到基底模板并直接修改——先归零再开工
+        gov.restore_base(task, fixture, conftest_template=CUR / "tblib-base" / "tests" / "conftest.py")
         store = Path(tempfile.mkdtemp(prefix=f"litmus-eval-{tid}-"))
         before_pt, before_ct = llm.total_prompt_tokens, llm.total_completion_tokens
         before_hit = llm.total_cache_hit_tokens
