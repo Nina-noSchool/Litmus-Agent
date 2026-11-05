@@ -136,8 +136,15 @@ def test_minidate_001_registered_and_valid():
 def test_minidate_001_baseline_is_buggy():
     # 基线契约：夹具 core.py 必须是缺陷版，否则 F2P 恒真（issue #7 在起点就已修好）。
     # 回归事故：032e83f 顺手把 core.py 换回了修复版，F2P 静默失效。
+    # 行尾不作差异：core.autocrlf=true 的 Windows 检出把 core.py 转成 CRLF，
+    # 而 buggy/fixed 保持 LF；Python universal newlines 下语义等价。归一化后
+    # 仍逐字节比对内容——"被换成修复版"这类实质改动照样抓得到，不是放水。
     d = _REPO_EVALS / "fixtures" / "minidate" / "minidate"
-    baseline = (d / "core.py").read_bytes()
-    assert baseline == (d / "buggy_core.py").read_bytes()  # 与缺陷版逐字节相同
-    assert baseline != (d / "fixed_core.py").read_bytes()
+
+    def norm(data: bytes) -> bytes:
+        return data.replace(b"\r\n", b"\n")
+
+    baseline = norm((d / "core.py").read_bytes())
+    assert baseline == norm((d / "buggy_core.py").read_bytes())  # 与缺陷版逐字节相同
+    assert baseline != norm((d / "fixed_core.py").read_bytes())
     assert b"% 400" not in baseline  # 世纪年规则不得出现在基线里
