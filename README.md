@@ -1,4 +1,4 @@
-**engine-1426_LoC** · 44 files · 8,229 physical lines · 6,369 net
+**engine-1426_LoC** · 44 files · 8,235 physical lines · 6,373 net
 Upstream baseline: engine 1,322 net LoC (CoreCoder @ bd64cfe); the badge above tracks the current tree incl. governance (M1+).
 
 # Litmus Agent — 高可靠 Coding Agent 运行时

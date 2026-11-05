@@ -212,6 +212,7 @@ class GovernedRunner:
         style_enabled: bool = True,
         style_quota: int = _STYLE_QUOTA,
         adjudication: str = "gated",
+        strategy_body: str = "",
     ):
         self.task = task
         self.task_id = task.task_id
@@ -222,6 +223,9 @@ class GovernedRunner:
         self._fixture = Path(fixture)
         self._style_enabled = style_enabled
         self._style_quota = style_quota
+        # 策略注入缝（T5.3 半自动）：现役策略制品的 body（声明式数据）在 EDIT
+        # 阶段注入——空串 = 无策略（v1 基线形态）
+        self.strategy_body = strategy_body
         # 裁决开关（ADR-012 OFF 臂）：gated = 闸门全开；off = 关闭 Verifier 裁决权——
         # 模型自述完成即终止（verify=None → TaskRunner 默认放行），治理层的其余部分
         # （压缩/注入/账本）保持不变——双臂唯一差异就是裁决权，消融才干净
@@ -502,6 +506,8 @@ class GovernedRunner:
         style = inject_style_profile(self._profile, enabled=self._style_enabled, quota_tokens=self._style_quota)
         if style:
             edit = edit + "\n\n" + mark_protected("STYLE", style)
+        if self.strategy_body:
+            edit = edit + "\n\n" + mark_protected("STRATEGY", self.strategy_body)
         edit = edit + "\n\n" + _TERSINESS
         return {"locate": locate, "edit": edit, "test": "Run the tests now.\n\n" + _TERSINESS}
 
