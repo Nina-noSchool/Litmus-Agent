@@ -695,6 +695,87 @@ _CONFTEST_INJECT = (
 )
 
 
+# ---- conftest 注入（src 布局）：纯文本变换，契约见 tests/test_conftest_inject.py ----
+
+
+def _is_pkg_import(line: str, pkg: str) -> bool:
+    """该行是否导入 pkg（含 from pkg.x / import pkg.x / 多导入 / 别名）。
+
+    前缀边界严格：import clickhouse 不算 click。
+    """
+    s = line.strip()
+    if not s or s.startswith("#"):
+        return False
+    m = re.match(r"^import\s+(.+?)(?:\s+#.*)?$", s)
+    if m:
+        for part in m.group(1).split(","):
+            name = part.strip().split()[0] if part.strip() else ""
+            if name == pkg or name.startswith(pkg + "."):
+                return True
+        return False
+    m = re.match(r"^from\s+([\w.]+)\s+import\b", s)
+    if m:
+        mod = m.group(1)
+        return mod == pkg or mod.startswith(pkg + ".")
+    return False
+
+
+def _head_insert_index(lines: list[str]) -> int:
+    """文件头插入点：模块 docstring 与 from __future__ 必须留在最前。"""
+    i = 0
+    if lines and lines[0].lstrip().startswith(("'''", '"""')):
+        quote = lines[0].lstrip()[:3]
+        i = 1
+        if lines[0].count(quote) < 2:
+            while i < len(lines) and quote not in lines[i]:
+                i += 1
+            i = min(i + 1, len(lines))
+    while i < len(lines) and lines[i].lstrip().startswith("from __future__"):
+        i += 1
+    return i
+
+
+def inject_src_path(text: str, pkg: str) -> tuple[str, str]:
+    """把 src 注入块插到 pkg 的任何导入之前，返回 (新文本, 动作码)。
+
+    动作码四值：包导入前插入 / 文件头插入 / 保留 / 前移。
+    契约（tests/test_conftest_inject.py）：注入行早于该包任何导入形式、
+    前缀边界、幂等、错位块前移且全文件仅一份、__future__ 保持首行、
+    输出 compile 可过。纯文本变换，不碰磁盘、不调模型。
+    """
+    lines = text.splitlines(keepends=True)
+
+    def first_pkg_import(seq: list[str]) -> int | None:
+        return next((i for i, line in enumerate(seq) if _is_pkg_import(line, pkg)), None)
+
+    pkg_line = first_pkg_import(lines)
+    has_inject = any("sys.path.insert" in line for line in lines)
+
+    # 标准注入块已在正确位置 → 逐字保留（幂等）
+    if _CONFTEST_INJECT in text:
+        block_line = text[: text.index(_CONFTEST_INJECT)].count("\n")
+        if pkg_line is None or block_line < pkg_line:
+            return text, "保留"
+        # 标准块错位：整块移除后重新前移，不留残行
+        lines = text.replace(_CONFTEST_INJECT, "", 1).splitlines(keepends=True)
+        pkg_line = first_pkg_import(lines)
+    elif has_inject:
+        # 非标准/错位注入：只剔除 sys.path.insert 行，其余原文保留
+        lines = [line for line in lines if "sys.path.insert" not in line]
+        pkg_line = first_pkg_import(lines)
+
+    moved = has_inject
+    if pkg_line is not None:
+        insert_at = pkg_line
+        action = "前移" if moved else "包导入前插入"
+    else:
+        insert_at = _head_insert_index(lines)
+        action = "前移" if moved else "文件头插入"
+
+    lines.insert(insert_at, _CONFTEST_INJECT)
+    return "".join(lines), action
+
+
 def restore_base(task: TaskInstance, base_dir: Path, conftest_template: Path | None = None) -> list[str]:
     """基底契约恢复（每个单元开工前调用）：回到 base_commit + 金标准 test_patch。
 
@@ -721,22 +802,13 @@ def restore_base(task: TaskInstance, base_dir: Path, conftest_template: Path | N
     if os.path.isdir(_safe_join(base, "src")):
         cpath = _safe_join(base, "tests", "conftest.py")
         _, tracked = _run(["git", "ls-files", "tests/conftest.py"])
-        cur = cpath.read_text(encoding="utf-8", errors="replace") if cpath.exists() else ""
-        if "sys.path.insert" in cur:
-            log.append("conftest: 保留")
-        elif tracked.strip():
+        cur = cpath.read_text(encoding="utf-8", errors="replace") if cpath.exists() else None
+        if cur is not None and (tracked.strip() or "sys.path.insert" in cur):
             pkg = min(os.listdir(_safe_join(base, "src")))
-            marker = f"import {pkg}"
-            out_lines, done = [], False
-            for x in cpath.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True):
-                if (not done) and x.startswith(marker):
-                    out_lines.append(_CONFTEST_INJECT)
-                    done = True
-                out_lines.append(x)
-            if not done:
-                out_lines.append("\n" + _CONFTEST_INJECT)
-            cpath.write_text("".join(out_lines), encoding="utf-8")
-            log.append("conftest: 包导入前插入")
+            new, action = inject_src_path(cur, pkg)
+            if new != cur:
+                cpath.write_text(new, encoding="utf-8")
+            log.append(f"conftest: {action}")
         elif conftest_template is not None and Path(conftest_template).exists():
             shutil.copyfile(Path(conftest_template), cpath)
             log.append("conftest: 模板复制")
