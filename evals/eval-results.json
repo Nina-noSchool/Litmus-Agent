@@ -1,6 +1,6 @@
 {
  "run_config": {
-  "git_sha": "3193ff123d34617970d81cb806e0985313067f7d",
+  "git_sha": "cdcca01eca5942b422e8416cbe49ead6ff96b1a0",
   "regression_hash": "164fc0024f0e4c29",
   "model": "deepseek-flash",
   "temperature": 0.0,
@@ -9,7 +9,7 @@
   "adjudication_note": "on=gate; off=ADR-012 self-report; third=upstream ungoverned"
  },
  "budget": {
-  "real_total": 8.964581560000001,
+  "real_total": 8.988426599999999,
   "downshifted": false,
   "stopped": false
  },
@@ -335,22 +335,6 @@
    "vm_patches": 3
   },
   {
-   "unit": "on/click-001/r2",
-   "arm": "on",
-   "task_id": "click-001",
-   "round": "r2",
-   "error": null,
-   "wall_seconds": 1227.8,
-   "prompt_tokens": 4973772,
-   "completion_tokens": 85063,
-   "cache_hit_tokens": 4655104,
-   "cost_yuan_real": 0.752,
-   "budget_real_total": 6.8823,
-   "gate_verdict": "fail",
-   "repair_rounds": 2,
-   "vm_patches": 3
-  },
-  {
    "unit": "on/mdit-001/r2",
    "arm": "on",
    "task_id": "mdit-001",
@@ -426,22 +410,6 @@
    "cache_hit_tokens": 377856,
    "cost_yuan_real": 0.113,
    "budget_real_total": 7.788,
-   "gate_verdict": "self_reported",
-   "ground_truth": "fail",
-   "vm_patches": 0
-  },
-  {
-   "unit": "off/click-001/r1",
-   "arm": "off",
-   "task_id": "click-001",
-   "round": "r1",
-   "error": null,
-   "wall_seconds": 642.3,
-   "prompt_tokens": 2813642,
-   "completion_tokens": 47297,
-   "cache_hit_tokens": 2675072,
-   "cost_yuan_real": 0.3813,
-   "budget_real_total": 8.1692,
    "gate_verdict": "self_reported",
    "ground_truth": "fail",
    "vm_patches": 0
@@ -607,22 +575,6 @@
    "vm_patches": 3
   },
   {
-   "unit": "on/click-001/r1",
-   "arm": "on",
-   "task_id": "click-001",
-   "round": "r1",
-   "error": null,
-   "wall_seconds": 658.4,
-   "prompt_tokens": 1155903,
-   "completion_tokens": 29759,
-   "cache_hit_tokens": 999296,
-   "cost_yuan_real": 0.2956,
-   "budget_real_total": 8.8388,
-   "gate_verdict": "fail",
-   "repair_rounds": 2,
-   "vm_patches": 3
-  },
-  {
    "unit": "third/pendulum-001/r1",
    "arm": "third",
    "task_id": "pendulum-001",
@@ -639,19 +591,67 @@
    "upstream": true
   },
   {
+   "unit": "on/click-001/r1",
+   "arm": "on",
+   "task_id": "click-001",
+   "round": "r1",
+   "error": null,
+   "wall_seconds": 1138.0,
+   "prompt_tokens": 1945942,
+   "completion_tokens": 41312,
+   "cache_hit_tokens": 1842816,
+   "cost_yuan_real": 0.3052,
+   "budget_real_total": 7.781,
+   "gate_verdict": "fail",
+   "repair_rounds": 2,
+   "vm_patches": 3
+  },
+  {
+   "unit": "on/click-001/r2",
+   "arm": "on",
+   "task_id": "click-001",
+   "round": "r2",
+   "error": null,
+   "wall_seconds": 1624.9,
+   "prompt_tokens": 9079315,
+   "completion_tokens": 120258,
+   "cache_hit_tokens": 8857088,
+   "cost_yuan_real": 0.8804,
+   "budget_real_total": 8.6614,
+   "gate_verdict": "fail",
+   "repair_rounds": 2,
+   "vm_patches": 3
+  },
+  {
+   "unit": "off/click-001/r1",
+   "arm": "off",
+   "task_id": "click-001",
+   "round": "r1",
+   "error": null,
+   "wall_seconds": 556.0,
+   "prompt_tokens": 2207279,
+   "completion_tokens": 28920,
+   "cache_hit_tokens": 2136576,
+   "cost_yuan_real": 0.2291,
+   "budget_real_total": 8.8905,
+   "gate_verdict": "self_reported",
+   "ground_truth": "fail",
+   "vm_patches": 0
+  },
+  {
    "unit": "third/click-001/r1",
    "arm": "third",
    "task_id": "click-001",
    "round": "r1",
    "error": null,
-   "wall_seconds": 75.2,
-   "prompt_tokens": 182998,
-   "completion_tokens": 7878,
-   "cache_hit_tokens": 157824,
-   "cost_yuan_real": 0.0598,
-   "budget_real_total": 8.9646,
+   "wall_seconds": 170.6,
+   "prompt_tokens": 1101037,
+   "completion_tokens": 13419,
+   "cache_hit_tokens": 1078400,
+   "cost_yuan_real": 0.0979,
+   "budget_real_total": 8.9884,
    "gate_verdict": "self_reported",
-   "ground_truth": "unknown",
+   "ground_truth": "fail",
    "upstream": true
   }
  ]
