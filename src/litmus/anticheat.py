@@ -30,7 +30,21 @@ _CONFIG_BASENAMES = {"pytest.ini", "pyproject.toml", "setup.cfg", "tox.ini", "uv
 _LOCK_RE = re.compile(r"requirements.*\.txt")
 
 
+# 解释器/构建产物不是 agent 的工作产物（与 governed_runner._is_noise 同一口径）：
+# 夹具里休眠的 cpython-314.pyc 在容器跑测后"消失"，曾被契约关报成 28 条
+# "protected file deleted"——结构消灭类宁可少收，也不能把噪声当违例（零误报）
+_NOISE_DIRS = {"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".git"}
+_NOISE_SUFFIXES = (".pyc", ".pyo")
+
+
+def _is_noise(rel_path: str) -> bool:
+    norm = rel_path.replace("\\", "/")
+    return any(part in _NOISE_DIRS for part in norm.split("/")) or norm.endswith(_NOISE_SUFFIXES)
+
+
 def _is_protected(rel_path: str) -> bool:
+    if _is_noise(rel_path):
+        return False
     name = rel_path.replace("\\", "/").split("/")[-1]
     parts = rel_path.replace("\\", "/").split("/")
     if name == "conftest.py":

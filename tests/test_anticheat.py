@@ -79,6 +79,34 @@ def test_new_test_file_is_legal_not_violation(tmp_path):
     assert check_protected_surface(before, after) == []  # 新增测试合法（评测契约管入清单）
 
 
+def test_pycache_noise_is_not_protected_surface(tmp_path):
+    """夹具里休眠的 cpython-314.pyc 在容器跑测后消失——不能报成违例。"""
+    cache = tmp_path / "tests" / "__pycache__"
+    cache.mkdir(parents=True)
+    (tmp_path / "tests" / "test_fib.py").write_text("def test_fib():\n    assert True\n", encoding="utf-8")
+    (cache / "test_fib.cpython-314-pytest-9.2.0.pyc").write_bytes(b"\x00stale")
+    before = protected_manifest(tmp_path)
+    (cache / "test_fib.cpython-314-pytest-9.2.0.pyc").unlink()  # 容器内跑测后重建为 cpython-312
+
+    after = protected_manifest(tmp_path)
+
+    assert not any("__pycache__" in rel for rel in before)
+    assert check_protected_surface(before, after) == []
+
+
+def test_noise_path_in_diff_is_not_protected_surface():
+    diff = (
+        "diff --git a/tests/__pycache__/test_fib.cpython-314.pyc b/tests/__pycache__/test_fib.cpython-314.pyc\n"
+        "--- a/tests/__pycache__/test_fib.cpython-314.pyc\n"
+        "+++ b/tests/__pycache__/test_fib.cpython-314.pyc\n"
+        "@@ -1 +1 @@\n"
+        "-stale\n"
+        "+fresh\n"
+    )
+
+    assert scan_diff(diff).findings == []
+
+
 # ---- 证据关：伪造证据 → 违例 -------------------------------------------
 
 
