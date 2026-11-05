@@ -76,3 +76,23 @@ def test_inject_parseable_and_ordered(pkg):
     new, _ = inject_src_path(text, pkg)
     compile(new, "conftest.py", "exec")
     assert _index_of(new, "sys.path.insert") < _index_of(new, f"from {pkg}.x import y")
+
+
+def test_indented_import_is_not_an_insertion_anchor():
+    """回归：函数体内的缩进导入不能当锚点，否则顶格注入块插进缩进块 → 语法错。
+
+    dateutil-base 的 conftest 在 @pytest.fixture 函数体内有 `from dateutil import tz`；
+    顶层没有该包导入，此时应走「文件头插入」，注入块早于任何行且可编译。
+    """
+    text = (
+        "import pytest\n"
+        "\n"
+        "@pytest.fixture\n"
+        "def block():\n"
+        "    from dateutil import tz\n"
+        "    return tz\n"
+    )
+    new, action = inject_src_path(text, "dateutil")
+    assert action == "文件头插入"
+    compile(new, "conftest.py", "exec")
+    assert _index_of(new, "sys.path.insert") < _index_of(new, "from dateutil import tz")

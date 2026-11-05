@@ -698,6 +698,16 @@ _CONFTEST_INJECT = (
 # ---- conftest 注入（src 布局）：纯文本变换，契约见 tests/test_conftest_inject.py ----
 
 
+def _src_package(src_dir: Path) -> str:
+    """从 src/ 推断包名：优先取子目录，别让 __init__.py 抢占字典序。
+
+    validators 系列在 src/ 根放了 __init__.py，原 min(os.listdir(...)) 会
+    返回 "__init__.py"，marker 永远匹配不到（A2 审计实测）。
+    """
+    dirs = sorted(p.name for p in src_dir.iterdir() if p.is_dir())
+    return dirs[0] if dirs else min(os.listdir(src_dir))
+
+
 def _is_pkg_import(line: str, pkg: str) -> bool:
     """该行是否导入 pkg（含 from pkg.x / import pkg.x / 多导入 / 别名）。
 
@@ -746,7 +756,16 @@ def inject_src_path(text: str, pkg: str) -> tuple[str, str]:
     lines = text.splitlines(keepends=True)
 
     def first_pkg_import(seq: list[str]) -> int | None:
-        return next((i for i, line in enumerate(seq) if _is_pkg_import(line, pkg)), None)
+        # 只以顶格导入为插入锚点：函数/条件块内的缩进导入若被选中，
+        # 顶格注入块插进缩进块会破坏语法（dateutil-base 实测 IndentationError）。
+        return next(
+            (
+                i
+                for i, line in enumerate(seq)
+                if not line[:1].isspace() and _is_pkg_import(line, pkg)
+            ),
+            None,
+        )
 
     pkg_line = first_pkg_import(lines)
     has_inject = any("sys.path.insert" in line for line in lines)
@@ -804,7 +823,7 @@ def restore_base(task: TaskInstance, base_dir: Path, conftest_template: Path | N
         _, tracked = _run(["git", "ls-files", "tests/conftest.py"])
         cur = cpath.read_text(encoding="utf-8", errors="replace") if cpath.exists() else None
         if cur is not None and (tracked.strip() or "sys.path.insert" in cur):
-            pkg = min(os.listdir(_safe_join(base, "src")))
+            pkg = _src_package(_safe_join(base, "src"))
             new, action = inject_src_path(cur, pkg)
             if new != cur:
                 cpath.write_text(new, encoding="utf-8")
