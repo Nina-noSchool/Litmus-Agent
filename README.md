@@ -69,7 +69,7 @@ flowchart TD
 
 ## 评测数据（诚实发布）
 
-三臂 40 任务次（10 个真实开源仓库 bug，deepseek-flash，temperature=0）：ON 闸门 pass 10/20（任务口径 8/10）、OFF 假成功 6/10、第三臂 6/10、修补循环翻盘 4 次。逐单元数据与评分卡：[docs/evals/scorecard.md](docs/evals/scorecard.md)。
+三臂 40 任务次（10 个真实开源仓库 bug，deepseek-flash，temperature=0）：ON 闸门 pass 10/20；任务口径「两轮取最优」**7/10**，其中两轮均稳定通过仅 3/10（temp=0 下仍有 4 处轮间翻转）；OFF 假成功 6/10、第三臂 6/10、修补循环翻盘 4 次。逐单元数据与评分卡：[docs/evals/scorecard.md](docs/evals/scorecard.md)。
 
 **边界（自带适用范围）**：10 任务、单模型、40 任务次——预算硬顶下的取舍；跨模型泛化、更大规模**未跑**。治理价值在弱模型上更可见（OFF 假成功率 60%）；强模型上的闸门价值未测。
 
