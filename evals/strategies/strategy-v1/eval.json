@@ -1,0 +1,18 @@
+{
+  "name": "strategy-v1",
+  "parent": null,
+  "scores": {
+    "tblib-001": 0.0,
+    "dateutil-001": 0.0,
+    "click-001": 0.0,
+    "validators-001": 1.0,
+    "validators-002": 1.0,
+    "validators-003": 1.0,
+    "validators-004": 1.0,
+    "pendulum-001": 1.0,
+    "mdit-001": 1.0,
+    "minidate-001": 1.0
+  },
+  "status": "active",
+  "ts": 1793896953.299729
+}
