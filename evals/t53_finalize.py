@@ -1,7 +1,12 @@
 """T5.3 复测收口：把候选分数写回 eval.json，并正式跑双闸门判定。
 
-输入 evals/t53-retest-results.jsonl —— 每行是复测驱动 stdout 的
-LEDGER-UPDATE 后面的那个 JSON 对象（由执行者从运行日志摘出）。
+输入 evals/t53-retest-results.jsonl —— 复测驱动每完成一个任务就追加一行
+JSON（含 candidate / task_id / gate_verdict）。
+
+输出：
+- 各候选 eval.json 的 scores 写回；
+- evals/t53-gate-results.json —— 双闸门正式结论落盘，避免只留在 stdout
+  （2026-11-06 上午的教训：非交互 stdout 缓冲随进程被杀全丢）。
 
 分数口径：gate_verdict == "pass" → 1.0，其余（fail / unknown / no-verdict /
 异常）→ 0.0。只写 scores，不做 promote（转正需人工拍板，ADR-021）。
@@ -14,6 +19,7 @@ LEDGER-UPDATE 后面的那个 JSON 对象（由执行者从运行日志摘出）
 
 from __future__ import annotations
 
+import datetime
 import json
 from pathlib import Path
 
@@ -21,6 +27,7 @@ from litmus.strategy import two_gate
 
 ROOT = Path("evals/strategies")
 SRC = Path("evals/t53-retest-results.jsonl")
+OUT = Path("evals/t53-gate-results.json")
 CANDIDATES = (
     "strategy-v2-verify-first",
     "strategy-v2-single-hypothesis",
@@ -45,6 +52,14 @@ def main() -> int:
     for row in rows:
         by_cand.setdefault(row["candidate"], []).append(row)
 
+    results_doc = {
+        "generated_at": datetime.datetime.now().isoformat(timespec="seconds"),
+        "baseline": {"source": "strategy-v1/eval.json", "scores": old},
+        "compare_domain": "two_gate 的交集比对域（v1 与 v2 都跑过的任务）",
+        "score_rule": "gate_verdict == pass → 1.0，其余 → 0.0",
+        "candidates": [],
+    }
+
     for cand in CANDIDATES:
         measured = by_cand.get(cand, [])
         if measured:
@@ -60,20 +75,35 @@ def main() -> int:
         path = ROOT / cand / "eval.json"
         doc = json.loads(path.read_text(encoding="utf-8"))
         doc["scores"] = scores
+        doc["scores_source"] = source
         path.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
         gate = two_gate(old, scores)
         common = sorted(set(old) & set(scores))
         avg = sum(scores[t] for t in common) / len(common) if common else 0.0
+        old_avg = sum(old[t] for t in common) / len(common) if common else 0.0
         verdicts = {t: ("pass" if scores[t] == 1.0 else "fail") for t in sorted(scores)}
+        results_doc["candidates"].append({
+            "candidate": cand,
+            "source": source,
+            "scores": scores,
+            "comparable_tasks": common,
+            "new_avg": avg,
+            "old_avg": old_avg,
+            "two_gate": {"passed": gate.passed, "reasons": list(gate.reasons)},
+        })
         print(f"\n=== {cand} ===")
         print(f"source   : {source}")
         print(f"scores   : {verdicts}")
-        print(f"comparable={len(common)} new_avg={avg:.3f} old_avg="
-              f"{sum(old[t] for t in common) / len(common):.3f}")
+        print(f"comparable={len(common)} new_avg={avg:.3f} old_avg={old_avg:.3f}")
         print(f"two_gate : passed={gate.passed}")
         for reason in gate.reasons:
             print(f"           - {reason}")
+
+    OUT.write_text(
+        json.dumps(results_doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    print(f"\n[written] {OUT}")
     return 0
 
 
