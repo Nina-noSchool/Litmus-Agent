@@ -27,6 +27,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from pathlib import Path
 
 sys.stdout.reconfigure(encoding="utf-8")
 sys.path.insert(0, "src")
@@ -40,7 +41,7 @@ from litmus.strategy import load_strategy
 ROOT = "evals/strategies"
 CUR = "D:/computer/pycharm_house/curation"
 MODEL_LOCK = "deepseek-flash"
-CANDIDATE = "strategy-v2-verify-first"
+CANDIDATE = "strategy-v2-differential-debugging"
 OUT = "evals/t53-retest-results.jsonl"
 TASK_TIMEOUT = 1800
 STOP_ON_TIMEOUT = True
@@ -171,13 +172,25 @@ def main() -> int:
         _emit(row)
         rows.append(row)
 
-    cost = sum(
-        _real_cost(r["cache_hit_tokens"], r["prompt_tokens"], r["completion_tokens"])
-        for r in rows
-    )
+    # 累计现金必须从账本全量历史算，不能只用本轮 rows：
+    # 2026-11-06 两轮复测各从同一个 CARRIED_CASH 起算，第二轮少报了 ¥1.5617。
+    hist = [
+        json.loads(line)
+        for line in Path(OUT).read_text(encoding="utf-8").splitlines()
+        if line.strip().startswith("{")
+    ]
+
+    def cost_of(seq):
+        return sum(
+            _real_cost(r["cache_hit_tokens"], r["prompt_tokens"], r["completion_tokens"])
+            for r in seq
+        )
+
     print(
-        f"[done] rows={len(rows)} added_cost=¥{cost:.4f} "
-        f"cash≈¥{CARRIED_CASH + cost:.4f} (carried={CARRIED_CASH}，上午增量未核实)",
+        f"[done] round_rows={len(rows)} round_cost=¥{cost_of(rows):.4f} "
+        f"ledger_rows={len(hist)} cumulative_added=¥{cost_of(hist):.4f} "
+        f"cash≈¥{CARRIED_CASH + cost_of(hist):.4f} "
+        f"(carried={CARRIED_CASH}，上午增量未核实)",
         flush=True,
     )
     return 0

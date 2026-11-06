@@ -1,7 +1,12 @@
 {
   "name": "strategy-v2-verify-first",
   "parent": "strategy-v1",
-  "scores": {},
+  "scores": {
+    "tblib-001": 0.0,
+    "dateutil-001": 0.0,
+    "click-001": 0.0
+  },
   "status": "candidate",
-  "ts": 1793896953.301233
+  "ts": 1793896953.301233,
+  "scores_source": "实测（本次复测）"
 }

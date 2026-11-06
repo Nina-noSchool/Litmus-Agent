@@ -1,7 +1,12 @@
 {
   "name": "strategy-v2-single-hypothesis",
   "parent": "strategy-v1",
-  "scores": {},
+  "scores": {
+    "tblib-001": 0.0,
+    "dateutil-001": 0.0,
+    "click-001": 0.0
+  },
   "status": "candidate",
-  "ts": 1793896953.3039174
+  "ts": 1793896953.3039174,
+  "scores_source": "推定（交班文档转述：3 任务全 fail（原始账本缺失，未复验））"
 }

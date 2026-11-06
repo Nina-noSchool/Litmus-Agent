@@ -1,0 +1,88 @@
+{
+  "generated_at": "2026-11-06T22:22:02",
+  "baseline": {
+    "source": "strategy-v1/eval.json",
+    "scores": {
+      "tblib-001": 0.0,
+      "dateutil-001": 0.0,
+      "click-001": 0.0,
+      "validators-001": 1.0,
+      "validators-002": 1.0,
+      "validators-003": 1.0,
+      "validators-004": 1.0,
+      "pendulum-001": 1.0,
+      "mdit-001": 1.0,
+      "minidate-001": 1.0
+    }
+  },
+  "compare_domain": "two_gate 的交集比对域（v1 与 v2 都跑过的任务）",
+  "score_rule": "gate_verdict == pass → 1.0，其余 → 0.0",
+  "candidates": [
+    {
+      "candidate": "strategy-v2-verify-first",
+      "source": "实测（本次复测）",
+      "scores": {
+        "tblib-001": 0.0,
+        "dateutil-001": 0.0,
+        "click-001": 0.0
+      },
+      "comparable_tasks": [
+        "click-001",
+        "dateutil-001",
+        "tblib-001"
+      ],
+      "new_avg": 0.0,
+      "old_avg": 0.0,
+      "two_gate": {
+        "passed": false,
+        "reasons": [
+          "improvement gate: avg 0.000 -> 0.000 (gain <= min_gain 0.0)"
+        ]
+      }
+    },
+    {
+      "candidate": "strategy-v2-single-hypothesis",
+      "source": "推定（交班文档转述：3 任务全 fail（原始账本缺失，未复验））",
+      "scores": {
+        "tblib-001": 0.0,
+        "dateutil-001": 0.0,
+        "click-001": 0.0
+      },
+      "comparable_tasks": [
+        "click-001",
+        "dateutil-001",
+        "tblib-001"
+      ],
+      "new_avg": 0.0,
+      "old_avg": 0.0,
+      "two_gate": {
+        "passed": false,
+        "reasons": [
+          "improvement gate: avg 0.000 -> 0.000 (gain <= min_gain 0.0)"
+        ]
+      }
+    },
+    {
+      "candidate": "strategy-v2-differential-debugging",
+      "source": "实测（本次复测）",
+      "scores": {
+        "tblib-001": 0.0,
+        "dateutil-001": 0.0,
+        "click-001": 0.0
+      },
+      "comparable_tasks": [
+        "click-001",
+        "dateutil-001",
+        "tblib-001"
+      ],
+      "new_avg": 0.0,
+      "old_avg": 0.0,
+      "two_gate": {
+        "passed": false,
+        "reasons": [
+          "improvement gate: avg 0.000 -> 0.000 (gain <= min_gain 0.0)"
+        ]
+      }
+    }
+  ]
+}
