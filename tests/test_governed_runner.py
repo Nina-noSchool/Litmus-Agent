@@ -303,6 +303,35 @@ def test_hooks_freshness_gate(vm, tmp_path):
     assert "Z:" not in msgs[0]["content"]
 
 
+def test_world_boundary_rejects_out_of_staging_writes(tmp_path):
+    """ADR-023：越界写入显式拒绝且留痕；工作区内写入、读操作一律放行。"""
+    staging = tmp_path / "staging"
+    staging.mkdir(parents=True)
+    hooks = GovernanceHooks(staging)
+    inside = staging / "minidate" / "core.py"
+    outside = tmp_path / "elsewhere" / "x.py"
+
+    assert hooks.run_pre("write_file", {"file_path": str(inside), "content": "x"}) is None
+    assert hooks.run_pre("edit_file", {"file_path": str(inside), "old_string": "a", "new_string": "b"}) is None
+    assert hooks.run_pre("read_file", {"file_path": str(outside)}) is None
+
+    denied = hooks.run_pre("write_file", {"file_path": str(outside), "content": "x"})
+    assert denied is not None
+    assert "WORLD BOUNDARY" in denied
+    assert str(outside) in denied and str(staging) in denied
+    assert "同步进验证世界" in denied
+    assert hooks.violations == [str(outside)]
+
+    # 既有契约不变：post 对越界仍不进账，但会留痕且去重
+    hooks.run_post("write_file", {"file_path": str(outside)}, "ok")
+    assert hooks.violations == [str(outside)]
+
+    # pre 被绕过时 post 也要留痕
+    bypassed = GovernanceHooks(staging)
+    bypassed.run_post("write_file", {"file_path": str(outside)}, "ok")
+    assert bypassed.violations == [str(outside)]
+
+
 def test_empty_edit_round_goes_to_gate_at_baseline(vm, tmp_path):
     """空轮（模型只读不写）不炸 snapshot——基线树直接进闸门（dry-run 实证缺陷）。"""
     fixture = _make_fixture(tmp_path)
@@ -330,7 +359,11 @@ def test_empty_edit_round_goes_to_gate_at_baseline(vm, tmp_path):
     assert gr.last_verdict.outcome == "pass"
     assert vm.patches == ["patch-2"]
     events = StateStore(store).replay(TASK.task_id)
-    assert any(e.action == "sync" and "empty edit round" in str(e.payload) for e in events)
+    sync = [e for e in events if e.action == "sync" and "empty edit round" in str(e.payload)]
+    assert sync
+    # ADR-023：空轮事件必须带上越界写入计数，便于事后诊断假阴性
+    assert "out_of_world_writes" in sync[0].payload
+    assert sync[0].payload["out_of_world_writes"] == 0
 
 
 def test_off_adjudication_self_report_and_verify_final(vm, tmp_path):

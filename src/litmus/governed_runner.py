@@ -117,30 +117,61 @@ class GuardedContextManager:
         )
 
 
-class GovernanceHooks:
-    """工具面观测（run_pre/run_post 鸭子类型）——freshness 写入即失效。
+_OUT_OF_WORLD = (
+    "[WORLD BOUNDARY] 写入被拒绝：{path} 不在任务工作区 {staging} 内。"
+    "edit_file / write_file 只能改工作区里的文件；写到工作区外的改动不会被"
+    "同步进验证世界，闸门会继续在基线上跑。请改工作区内的对应文件。"
+)
 
-    run_pre 恒 None（不否决任何调用，授权仍走 agent 自己的 permission）；
-    run_post 观测 edit_file/write_file/read_file：写 = 旧读引用全部作废，
-    读 = 新引用接管。staging 之外的路径不进账（世界边界）。
+
+class GovernanceHooks:
+    """工具面观测与世界边界守卫——freshness 写入即失效 + 越界写入显式拒绝。
+
+    run_pre：仅对 edit_file / write_file 的越界路径返回拒绝消息（返回字符串
+    即否决调用，该字符串成为模型看到的结果）；其余一律 None 放行。
+    run_post：观测读写维护 freshness；staging 之外的路径仍不进账（既有世界
+    边界契约不变），但记入 violations 供事件流留痕。ADR-023。
     """
 
     def __init__(self, staging: Path):
         self._staging = Path(staging).resolve()
         self.freshness = FreshnessTracker()
+        self.violations: list[str] = []
 
-    def run_pre(self, name: str, arguments: dict) -> None:
-        return None
+    def _file_arg(self, arguments: dict) -> str | None:
+        if not isinstance(arguments, dict):
+            return None
+        raw = arguments.get("file_path")
+        return raw if isinstance(raw, str) and raw else None
+
+    def _inside(self, raw: str) -> bool:
+        try:
+            Path(raw).expanduser().resolve().relative_to(self._staging)
+            return True
+        except (ValueError, OSError):
+            return False
+
+    def _note(self, raw: str) -> None:
+        if raw not in self.violations:
+            self.violations.append(raw)
+
+    def run_pre(self, name: str, arguments: dict) -> str | None:
+        if name not in ("edit_file", "write_file"):
+            return None
+        raw = self._file_arg(arguments)
+        if raw is None or self._inside(raw):
+            return None
+        self._note(raw)
+        return _OUT_OF_WORLD.format(path=raw, staging=self._staging)
 
     def run_post(self, name: str, arguments: dict, result: str) -> None:
-        if not isinstance(arguments, dict):
-            return
-        raw = arguments.get("file_path")
-        if not isinstance(raw, str) or not raw:
+        raw = self._file_arg(arguments)
+        if raw is None:
             return
         try:
-            rel = Path(raw).resolve().relative_to(self._staging).as_posix()
-        except ValueError:
+            rel = Path(raw).expanduser().resolve().relative_to(self._staging).as_posix()
+        except (ValueError, OSError):
+            self._note(raw)
             return
         if name in ("edit_file", "write_file"):
             self.freshness.note_edit(rel)
@@ -370,8 +401,15 @@ class GovernedRunner:
             self.patches.append(snapshot_round(self.vm_dir, n))
         else:
             store.append(
-                Event(task_id=self.task_id, state="VERIFY", action="sync", phase="committed",
-                      payload={"round": n, "note": "empty edit round — gate runs at baseline"})
+                Event(
+                    task_id=self.task_id, state="VERIFY", action="sync", phase="committed",
+                    payload={
+                        "round": n,
+                        "note": "empty edit round — gate runs at baseline",
+                        "out_of_world_writes": len(self.hooks.violations),
+                        "out_of_world_paths": self.hooks.violations[-5:],
+                    },
+                )
             )
         # 加固真跑：非 root agent + python -I + 断网容器（T2.5 全链）
         run = run_pytest_hardened(self.task_id, self.image, targets=_TEST_TARGETS, timeout=_TEST_TIMEOUT)
