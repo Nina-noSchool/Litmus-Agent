@@ -2,6 +2,7 @@
 
 import argparse
 import os
+import subprocess
 import sys
 
 from prompt_toolkit import prompt as pt_prompt
@@ -23,6 +24,16 @@ from .tools import ALL_TOOLS
 
 console = Console()
 err_console = Console(stderr=True)
+
+# 启动画面字标（静态常量，避免引入 pyfiglet 依赖；48 列宽，ANSI Shadow 风格）
+_LOGO = (
+    "██╗     ██╗████████╗███╗   ███╗██╗   ██╗███████╗",
+    "██║     ██║╚══██╔══╝████╗ ████║██║   ██║██╔════╝",
+    "██║     ██║   ██║   ██╔████╔██║██║   ██║███████╗",
+    "██║     ██║   ██║   ██║╚██╔╝██║██║   ██║╚════██║",
+    "███████╗██║   ██║   ██║ ╚═╝ ██║╚██████╔╝███████║",
+    "╚══════╝╚═╝   ╚═╝   ╚═╝     ╚═╝ ╚═════╝ ╚══════╝",
+)
 
 
 # _parse_args: 解析命令行参数，返回 argparse 的结果
@@ -177,26 +188,49 @@ def _run_once(agent: Agent, prompt: str):
     print()
 
 
+# _print_welcome: REPL 启动画面——字标 + 一句主张 + 运行时状态栏 + 使用提示
+def _print_welcome(agent: Agent, config: Config, mode: str) -> None:
+    """纯文字启动画面：字标与主张入框，状态栏与使用提示出框（参照终端 agent 惯例）。"""
+    body = "\n".join(_LOGO)
+    body += "\n\n[bold]verify first.[/] evidence, not self-report."
+    body += "\nagent 说「修好了」，必须拿得出证据"
+    console.print(Panel(body, border_style="blue"))
+    mcp_count = sum(1 for t in agent.tools if t.name.startswith("mcp__"))
+    branch = ""
+    try:
+        r = subprocess.run(["git", "rev-parse", "--abbrev-ref", "HEAD"],
+                           capture_output=True, text=True, timeout=3, check=False)
+        if r.returncode == 0:
+            branch = r.stdout.strip()
+    except OSError:
+        branch = ""
+
+    def kv(key: str, value: str) -> str:
+        return f"[dim]{key:<11}[/]{value}"
+
+    console.print(kv("WORKSPACE", os.getcwd()))
+    base = f"  ({config.base_url})" if config.base_url else ""
+    console.print(kv("MODEL", config.model + base))
+    console.print(kv("APPROVAL", mode))
+    if branch:
+        console.print(kv("BRANCH", branch))
+    if agent.hooks:
+        console.print(kv("HOOKS", f"{len(agent.hooks.pre)} pre / {len(agent.hooks.post)} post"))
+    console.print(kv("MCP", f"{mcp_count} tools" if mcp_count else "none"))
+    console.print(f"[dim]litmus v{__version__}[/]")
+    console.print(
+        "Type [bold]/help[/bold] for commands, [bold]Ctrl+C[/bold] to cancel, [bold]quit[/bold] to exit."
+    )
+
+
 # _repl: 交互式终端主循环，读输入 → 处理斜杠命令 → 驱动 agent
 def _repl(agent: Agent, config: Config):
     """交互式 read-eval-print 循环：读取用户输入，交给 agent 执行，再回到读取，直到退出。"""
     # 根据 agent 权限决定权限模式的展示文案：允许全部调用则为自动批准，否则为可变工具前先询问
     perm = agent.permission
     mode = "auto-approve every tool call (--yes)" if (perm and perm.allow_all) else "ask before mutating tools"
-    # 统计来自 MCP 服务器的工具数量（工具名以 "mcp__" 前缀开头）
-    mcp_count = sum(1 for t in agent.tools if t.name.startswith("mcp__"))
-    # 打印启动横幅：版本、模型、Base URL、权限模式、hooks 数量、MCP 工具数及可用命令提示
-    console.print(Panel(
-        f"[bold]litmus[/bold] v{__version__}\n"
-        f"Model: [cyan]{config.model}[/cyan]"
-        + (f"  Base: [dim]{config.base_url}[/dim]" if config.base_url else "")
-        + f"\nPermissions: [cyan]{mode}[/cyan]"
-        + (f"\nHooks: [cyan]{len(agent.hooks.pre)} pre, {len(agent.hooks.post)} post[/cyan]"
-           " from ~/.litmus/hooks.json" if agent.hooks else "")
-        + (f"\nMCP: [cyan]{mcp_count} tools[/cyan] from ~/.litmus/mcp.json" if mcp_count else "")
-        + "\nType [bold]/help[/bold] for commands, [bold]Ctrl+C[/bold] to cancel, [bold]quit[/bold] to exit.",
-        border_style="blue",
-    ))
+    # 打印启动画面：字标 + 主张 + 运行时状态栏 + 使用提示
+    _print_welcome(agent, config, mode)
 
     # 历史记录保存到用户主目录下的 ~/.litmus_history 文件，跨会话复用
     hist_path = os.path.expanduser("~/.litmus_history")

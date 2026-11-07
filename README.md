@@ -1,7 +1,41 @@
-**engine-1426_LoC** · 44 files · 8,273 physical lines · 6,406 net
+**engine-1426_LoC** · 44 files · 8,307 physical lines · 6,434 net
 Upstream baseline: engine 1,322 net LoC (CoreCoder @ bd64cfe); the badge above tracks the current tree incl. governance (M1+).
 
 # Litmus Agent — 高可靠 Coding Agent 运行时
+
+```text
+      ██╗     ██╗████████╗███╗   ███╗██╗   ██╗███████╗
+      ██║     ██║╚══██╔══╝████╗ ████║██║   ██║██╔════╝
+      ██║     ██║   ██║   ██╔████╔██║██║   ██║███████╗
+      ██║     ██║   ██║   ██║╚██╔╝██║██║   ██║╚════██║
+      ███████╗██║   ██║   ██║ ╚═╝ ██║╚██████╔╝███████║
+      ╚══════╝╚═╝   ╚═╝   ╚═╝     ╚═╝ ╚═════╝ ╚══════╝
+
+          verify first. evidence, not self-report.
+
+             agent 说「修好了」，必须拿得出证据
+      pass / fail / unknown 三态裁决，unknown 绝不算过
+```
+
+## 快速开始
+
+```bat
+git clone https://github.com/Nina-noSchool/Litmus-Agent.git
+cd Litmus-Agent
+python -m venv .venv && .venv\Scripts\pip install -e . pytest ruff
+
+:: 离线演示：六态状态机跑通一个任务（不需要 API key、不需要 VM）
+.venv\Scripts\litmus.exe --demo
+
+:: 交互式 coding agent（API key 写入 .env，见下方前置）
+.venv\Scripts\litmus.exe
+
+:: 全部测试（当前 439 passed / 1 skipped）
+.venv\Scripts\python.exe -m pytest -q
+```
+
+REPL 内常用命令：`/help`、`/tokens`、`/diff`、`/undo`、`/plan`、`/save`，`quit` 退出。
+完整的验证驱动链路（断网容器 + 三态判定 + 回滚证明，需要 VM 与 Docker）见下方「30 分钟复现最小 demo」。
 
 **痛点**：AI coding agent 最大的问题不是不够聪明，是**假成功**——它说"修好了"，测试没跑，或者跑的是它自己改过的测试。
 
@@ -31,7 +65,7 @@ git clone https://github.com/Nina-noSchool/Litmus-Agent.git
 cd Litmus-Agent
 python -m venv .venv && .venv\Scripts\pip install -e . pytest ruff
 
-:: 离线第一步：闸门与状态机的 436 条测试（不需要 VM / 不需要 key）
+:: 离线第一步：闸门与状态机的 439 条测试（不需要 VM / 不需要 key）
 .venv\Scripts\python.exe -m pytest -q
 
 :: 最小 demo：组装根三剧本——断网容器真跑 + 三态判定 + 回滚字节级证明
