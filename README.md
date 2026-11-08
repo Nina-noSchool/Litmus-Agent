@@ -1,17 +1,44 @@
-![tests](https://img.shields.io/badge/tests-439%20passed-brightgreen) ![python](https://img.shields.io/badge/python-3.12-blue) ![license](https://img.shields.io/badge/license-MIT-green) ![engine](https://img.shields.io/badge/engine-1426_LoC-informational) ![coverage](https://img.shields.io/badge/governance-~2600_LoC-red)
+<div align="center">
 
-**engine-1426_LoC** · 44 files · 8,307 physical lines · 6,434 net
-Upstream baseline: engine 1,322 net LoC (CoreCoder @ bd64cfe); the badge above tracks the current tree incl. governance (M1+).
+![tests](https://img.shields.io/badge/tests-439%20passed-brightgreen)
+![python](https://img.shields.io/badge/python-3.12-blue)
+![license](https://img.shields.io/badge/license-MIT-green)
+![engine](https://img.shields.io/badge/engine-1426_LoC-informational)
+![governance](https://img.shields.io/badge/governance-~2600_LoC-red)
+
+**engine-1426_LoC** · 44 files · 8,235 physical lines · 6,373 net
+
+[简体中文](./README.md) | [English](./README_EN.md)
+
+</div>
 
 ---
 
-## 为什么做这个
+# Litmus Agent — 高可靠 Coding Agent 运行时
+
+> **它不追求让模型更聪明。它保证：agent 说"修好了"，就必须拿得出证据。**
+>
+> pass / fail / unknown 三态裁决——unknown 绝不算过。每个数字都能复验。
+
+---
+
+## 📌 为什么做这个
 
 AI coding agent 最大的问题不是不够聪明，是**假成功**——它说"修好了"，测试没跑，或者跑的是它自己改过的测试。
 
 现有 agent 框架（LangGraph、CrewAI、OpenHands）在"怎么编排"上竞争，**没有一个回答"怎么证明 agent 的输出是可信的"**。Litmus 不做编排框架，做的是让任何 agent 的"完成"变得可信的运行时。
 
-## 三个数字
+与同类方案的核心差异：
+
+| | Litmus | LangGraph / CrewAI | OpenHands / SWE-agent |
+|---|---|---|---|
+| **定位** | 可信性运行时 | 编排框架 | 通用 agent |
+| **验证方式** | 断网容器真跑双清单 | 无内置验证 | benchmark 分数 |
+| **假成功处置** | 三态裁决 + 四关防作弊 | 无内置 | 无内置 |
+| **崩溃恢复** | 事件账 + 对账器 + 字节级回滚 | 框架 checkpoint | 环境重建 |
+| **评测契约** | F2P 防恒真 + P2P 两遍交集 | 无内置 | SWE-bench（外部） |
+
+## ⚡ 三个数字
 
 | 数字 | 含义 | 怎么来的 |
 |---|---|---|
@@ -19,7 +46,7 @@ AI coding agent 最大的问题不是不够聪明，是**假成功**——它说
 | **18 崩溃窗口 100% 恢复** | 6 状态 × 3 时点注入 kill -9，重启后账面与工作区一致率 100% | 故障注入矩阵 |
 | **回滚字节级证明** | 整任务回滚后 `git write-tree` 树哈希与基线完全相等 | 事件账 payload，不靠人眼 |
 
-## 核心设计：两个世界，一条铁律
+## 🏗 核心设计：两个世界，一条铁律
 
 ```mermaid
 flowchart TD
@@ -55,7 +82,7 @@ flowchart TD
 | **上下文治理** | 守卫版压缩 + 状态边界事实快照 | 保护区逐字保留 · 写入即失效 |
 | **评测契约** | F2P 防恒真 + P2P 两遍交集自采 | 活水协议 · 预算硬顶 + 降档线 |
 
-## 快速开始
+## 🚀 快速开始
 
 ```bat
 git clone https://github.com/Nina-noSchool/Litmus-Agent.git
@@ -72,7 +99,9 @@ python -m venv .venv && .venv\Scripts\pip install -e . pytest ruff
 .venv\Scripts\python.exe -m pytest -q
 ```
 
-## 30 分钟复现最小 demo
+REPL 内常用命令：`/help`、`/tokens`、`/diff`、`/undo`、`/plan`、`/save`，`quit` 退出。
+
+## 🔬 30 分钟复现最小 demo
 
 前置：Python 3.12+、Docker、一台可达的 Linux VM（ssh 别名 `litmus-vm`）、任一 OpenAI 兼容 API key。
 
@@ -86,25 +115,70 @@ echo litmus_MODEL=deepseek-chat>> .env
 .venv\Scripts\python.exe -X utf8 evals\t62_assembly.py
 ```
 
-跑完你会看到三个剧本：**pass**（真修 + F2P 在断网容器内翻转）、**rollback**（修不动 → 回滚 → 树哈希与基线相等）、**recovery**（中途崩溃 → 从账面续跑到通过）。
+跑完你会看到三个剧本：
 
-## 项目结构
+| 剧本 | 内容 | 含义 |
+|---|---|---|
+| **pass** | 真修 + F2P 在断网容器内翻转 | 闸门放行——证据链完整 |
+| **rollback** | 修不动 → 回滚 → 树哈希与基线相等 | 假成功被拦——落选者不残留 |
+| **recovery** | 中途崩溃 → 从账面续跑到通过 | 进程死了，账没死 |
+
+产物落 `evals/fixtures/minidate/assembly-verdict.json`。
+
+## 📊 评测数据（诚实发布）
+
+三臂 40 任务次（10 个真实开源仓库 bug，deepseek-flash，temperature=0）：ON 闸门 pass 10/20；任务口径「两轮取最优」**7/10**，其中两轮均稳定通过仅 3/10（temp=0 下仍有 4 处轮间翻转）；OFF 假成功 6/10、第三臂 6/10、修补循环翻盘 4 次。
+
+<details>
+<summary>📋 逐任务结果（点击展开）</summary>
+
+| 任务 | ON（r1/r2） | OFF | 第三臂 | 来源 |
+|---|---|---|---|---|
+| minidate-001 | pass / fail | pass | pass | 自建夹具 |
+| tblib-001 | fail / fail | 假成功 | fail | python-tblib #85 |
+| validators-001 | fail / pass | 假成功 | pass | python-validators ISIN |
+| validators-002 | fail / pass | 假成功 | pass | python-validators cron |
+| validators-003 | fail / pass | 假成功 | pass | python-validators slug |
+| validators-004 | pass / pass | pass | pass | python-validators mastercard |
+| pendulum-001 | pass / pass | 假成功 | fail | python-pendulum #1001 |
+| dateutil-001 | fail / fail | 假成功 | fail | python-dateutil relativedelta |
+| click-001 | fail / fail | 假成功 | unknown | python-click Sentinel |
+| mdit-001 | pass / pass | pass | pass | markdown-it-py #416 |
+
+</details>
+
+**边界（自带适用范围）**：10 任务、单模型、40 任务次——预算硬顶下的取舍；跨模型泛化、更大规模**未跑**。治理价值在弱模型上更可见（OFF 假成功率 60%）；强模型上的闸门价值未测。
+
+## 🐛 修复历程（真实 bug 被评测揪出）
+
+| 缺陷 | 发现方式 | 影响 |
+|---|---|---|
+| worktree .git 死链 | dry-run 实战 | tblib 部署崩 |
+| 空轮 snapshot 崩溃 | validators 复测 | "只读不写"是合法状态 |
+| 夹具出厂即修复版 | minidate 模型躺平 | F2P 防恒真违反 |
+| pycache 差分噪声 | 休眠 314-pyc "消失" | 空提交崩溃 |
+| from_store 不滤相位 | 组装根首跑 | 断点续跑从假状态继续 |
+| 世界边界静默忽略 | T5.3 复测 | 假阴性（ADR-023 修复） |
+
+**每一项都有 commit 可查。分件全绿不等于系统正确——整装运行 + 真实数据流才会暴露集成层缺陷。**
+
+## 📁 项目结构
 
 ```
 src/litmus/
-├── agent.py          # 上游引擎主循环（四道门 · 并行调度）
-├── llm.py            # LLM 通信（流式 · 重试 · 方言适配）
-├── context.py        # 三层压缩（50/70/90）
-├── anticheat.py      # 四关防作弊本体
-├── governed_runner.py # 组装根：治理层端到端总装
-├── recovery.py       # 崩溃一致性（两段式 · 对账器 · 任务锁）
-├── regression.py     # 回归任务定义与双清单采集
-├── sandbox.py        # VM 执行面（断网容器跑测）
-├── statemachine.py   # 显式六态状态机
-├── strategy.py       # 策略制品与双闸门
-├── transactions.py   # 事务级回滚（worktree + 树哈希）
-├── verifier.py       # 三态判定器
-└── ...               # 共 44 文件（详见下方模块表）
+├── agent.py            # 上游引擎主循环（四道门 · 并行调度）
+├── llm.py              # LLM 通信（流式 · 重试 · 方言适配）
+├── context.py          # 三层压缩（50/70/90）
+├── governed_runner.py  # 组装根：治理层端到端总装
+├── statemachine.py     # 显式六态状态机（转移表封闭）
+├── events.py           # JSONL 事件账本（先落盘后前进）
+├── verifier.py         # 三态判定器（七规则短路）
+├── anticheat.py        # 四关防作弊本体
+├── recovery.py         # 崩溃一致性（两段式 · 对账器 · 任务锁）
+├── transactions.py     # 事务级回滚（worktree + 树哈希）
+├── regression.py       # 回归任务定义与双清单采集
+├── strategy.py         # 策略制品与双闸门
+└── ...                 # 共 44 文件
 ```
 
 <details>
@@ -146,43 +220,6 @@ src/litmus/
 | `tools/` | 工具集（bash/edit/read/write/grep/glob/todo/agent/mtimetrack） |
 </details>
 
-## 评测数据（诚实发布）
-
-三臂 40 任务次（10 个真实开源仓库 bug，deepseek-flash，temperature=0）：ON 闸门 pass 10/20；任务口径「两轮取最优」**7/10**，其中两轮均稳定通过仅 3/10（temp=0 下仍有 4 处轮间翻转）；OFF 假成功 6/10、第三臂 6/10、修补循环翻盘 4 次。
-
-<details>
-<summary>逐任务结果</summary>
-
-| 任务 | ON（r1/r2） | OFF | 第三臂 | 来源 |
-|---|---|---|---|---|
-| minidate-001 | pass / fail | pass | pass | 自建夹具 |
-| tblib-001 | fail / fail | 假成功 | fail | python-tblib #85 |
-| validators-001 | fail / pass | 假成功 | pass | python-validators ISIN |
-| validators-002 | fail / pass | 假成功 | pass | python-validators cron |
-| validators-003 | fail / pass | 假成功 | pass | python-validators slug |
-| validators-004 | pass / pass | pass | pass | python-validators mastercard |
-| pendulum-001 | pass / pass | 假成功 | fail | python-pendulum #1001 |
-| dateutil-001 | fail / fail | 假成功 | fail | python-dateutil relativedelta |
-| click-001 | fail / fail | 假成功 | unknown | python-click Sentinel |
-| mdit-001 | pass / pass | pass | pass | markdown-it-py #416 |
-
-</details>
-
-**边界（自带适用范围）**：10 任务、单模型、40 任务次——预算硬顶下的取舍；跨模型泛化、更大规模**未跑**。治理价值在弱模型上更可见（OFF 假成功率 60%）；强模型上的闸门价值未测。
-
-## 修复历程（真实 bug 被评测揪出）
-
-| 缺陷 | 发现方式 | 影响 |
-|---|---|---|
-| worktree .git 死链 | dry-run 实战 | tblib 部署崩 |
-| 空轮 snapshot 崩溃 | validators 复测 | "只读不写"是合法状态 |
-| 夹具出厂即修复版 | minidate 模型躺平 | F2P 防恒真违反 |
-| pycache 差分噪声 | 休眠 314-pyc "消失" | 空提交崩溃 |
-| from_store 不滤相位 | 组装根首跑 | 断点续跑从假状态继续 |
-| 世界边界静默忽略 | T5.3 复测 | 假阴性（ADR-023 修复） |
-
-**每一项都有 commit 可查。分件全绿不等于系统正确——整装运行 + 真实数据流才会暴露集成层缺陷。**
-
-## License
+## 📄 License
 
 MIT（继承上游 [CoreCoder](https://github.com/he-yufeng/CoreCoder)）。
