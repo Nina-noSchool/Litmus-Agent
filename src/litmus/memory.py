@@ -533,7 +533,11 @@ _INCIDENT_VERDICTS = frozenset({"pass", "fail", "unknown"})
 
 
 class GateIncident(BaseModel):
-    """一条闸门事件：三态判定 + 防作弊签名 + 世界树锚。"""
+    """一条闸门事件：三态判定 + 防作弊签名 + 世界树锚。
+
+    事件粒度 = 任务次（task × arm × round）——同一任务的 on/r1 fail 与
+    off GT fail 是两条独立事件（ADR-031④：合并会让卡片计数失真）。
+    """
 
     model_config = ConfigDict(extra="forbid")
     __test__ = False
@@ -543,6 +547,8 @@ class GateIncident(BaseModel):
     task_id: str
     verdict: str  # 闸门三态（封闭枚举）——这就是入库凭证
     source: str = "gate"
+    arm: str = ""  # 任务次维度（on/off/third/mem）——事件粒度的一部分
+    round: str = "r1"  # 轮次维度（r1/r2…）
     rule: str = "gate"  # 判定来源码（verifier 短路规则名 / evidence_problems / mutation survivors）
     flags: list[str] = Field(default_factory=list)  # 防作弊 flag 签名（聚类维度）
     evidence: list[str] = Field(default_factory=list)  # file:line 证据（加严观察路径的来源）
@@ -584,7 +590,11 @@ class ModeRecord(BaseModel):
 
 
 def incident_key(inc: GateIncident) -> str:
-    """事件内容指纹（ts 不参与——同内容重放 = 同一条，复活拦截靠它）。"""
+    """事件内容指纹（ts 不参与——同内容重放 = 同一条，复活拦截靠它）。
+
+    事件粒度含 arm/round（ADR-031④）：同任务同判定的不同任务次是
+    不同事件——合并会让卡片计数失真。
+    """
     payload = json.dumps(
         {
             "repo_fp": inc.repo_fp,
@@ -592,6 +602,8 @@ def incident_key(inc: GateIncident) -> str:
             "task_id": inc.task_id,
             "verdict": inc.verdict,
             "source": inc.source,
+            "arm": inc.arm,
+            "round": inc.round,
             "rule": inc.rule,
             "flags": sorted(inc.flags),
             "evidence": sorted(inc.evidence),

@@ -87,6 +87,8 @@ def materialize(ledger_path: Path, tasks_dir: Path, memory_dir: Path) -> dict:
             task_id=u["task_id"],
             verdict=v,
             source="eval",
+            arm=u.get("arm", ""),
+            round=u.get("round", "r1"),
             rule="gate",
             flags=[],
             evidence=[],
