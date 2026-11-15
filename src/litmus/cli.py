@@ -186,6 +186,15 @@ def _run_once(agent: Agent, prompt: str):
         console.print(f"\n[red]Error: {e}[/red]")
         sys.exit(1)
     print()
+    # headless 也报账：一次性模式结束时打印 token 用量与估算费用（纯文本，
+    # CI 可解析——无 rich 标记；REPL 里的对应物是 /tokens）
+    p = agent.llm.total_prompt_tokens
+    c = agent.llm.total_completion_tokens
+    line = f"[tokens] {p} prompt + {c} completion = {p + c} total"
+    cost = agent.llm.estimated_cost
+    if cost is not None:
+        line += f"  (~${cost:.4f})"
+    print(line)
 
 
 # _print_welcome: REPL 启动画面——字标 + 一句主张 + 运行时状态栏 + 使用提示

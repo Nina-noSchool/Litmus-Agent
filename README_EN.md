@@ -1,12 +1,12 @@
 <div align="center">
 
-![tests](https://img.shields.io/badge/tests-484%20passed-brightgreen)
+![tests](https://img.shields.io/badge/tests-490%20passed-brightgreen)
 ![python](https://img.shields.io/badge/python-3.12-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
 ![engine](https://img.shields.io/badge/engine-1634_LoC-informational)
 ![governance](https://img.shields.io/badge/governance-~3200_LoC-red)
 
-**engine-1634_LoC** · 45 files · 8,992 physical lines · 6,956 net
+**engine-1634_LoC** · 45 files · 9,001 physical lines · 6,963 net
 
 [简体中文](./README.md) | **English**
 
@@ -95,7 +95,10 @@ python -m venv .venv && .venv\Scripts\pip install -e . pytest ruff
 :: Interactive coding agent (API key in .env)
 .venv\Scripts\litmus.exe
 
-:: All 439 tests
+:: Headless one-shot (no human in the loop): run to completion, exit code 0/1/130, token report
+.venv\Scripts\litmus.exe -p "fix the leap year bug" --yes
+
+:: All 490 tests
 .venv\Scripts\python.exe -m pytest -q
 ```
 
@@ -188,7 +191,7 @@ src/litmus/
 | `anticheat.py` | Four anti-cheat gates |
 | `bm25search.py` | BM25 error-locating retrieval (data-triggered) |
 | `checkpoints.py` | Session-level undo (/undo) |
-| `cli.py` | Interactive REPL |
+| `cli.py` | Interactive REPL + headless one-shot (`-p`) |
 | `config.py` | Configuration (.env + env vars) |
 | `context.py` | Three-tier context compression |
 | `ctxgov.py` | pytest parsing + large-result spill |

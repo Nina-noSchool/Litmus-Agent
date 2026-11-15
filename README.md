@@ -1,12 +1,12 @@
 <div align="center">
 
-![tests](https://img.shields.io/badge/tests-484%20passed-brightgreen)
+![tests](https://img.shields.io/badge/tests-490%20passed-brightgreen)
 ![python](https://img.shields.io/badge/python-3.12-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
 ![engine](https://img.shields.io/badge/engine-1634_LoC-informational)
 ![governance](https://img.shields.io/badge/governance-~3200_LoC-red)
 
-**engine-1634_LoC** · 45 files · 8,992 physical lines · 6,956 net
+**engine-1634_LoC** · 45 files · 9,001 physical lines · 6,963 net
 
 [简体中文](./README.md) | [English](./README_EN.md)
 
@@ -95,11 +95,14 @@ python -m venv .venv && .venv\Scripts\pip install -e . pytest ruff
 :: 交互式 coding agent（API key 写入 .env）
 .venv\Scripts\litmus.exe
 
-:: 全部 439 条测试
+:: headless 一次性模式（人不在场）：跑完即退，退出码 0/1/130，token 报账
+.venv\Scripts\litmus.exe -p "fix the leap year bug" --yes
+
+:: 全部 490 条测试
 .venv\Scripts\python.exe -m pytest -q
 ```
 
-REPL 内常用命令：`/help`、`/tokens`、`/diff`、`/undo`、`/plan`、`/save`，`quit` 退出。
+REPL 内常用命令：`/help`、`/tokens`、`/diff`、`/undo`、`/plan`、`/save`，`quit` 退出。headless：`litmus -p "任务" [--yes]` 用于 CI 与自动化。
 
 ## 🔬 30 分钟复现最小 demo
 
