@@ -70,6 +70,32 @@ def test_incident_tombstone_blocks_resurrection(tmp_path):
         store.add_incident(_inc())
 
 
+def test_tombstoned_incident_vanishes_from_reads(tmp_path):
+    """读侧失效纪律（与 pairs recall 同款）：墓碑事件不进卡/聚类/加严，
+    但原始账保留（墓碑不删账，审计完整）。"""
+    store = MemoryStore(tmp_path)
+    store.add_incident(_inc(task_id="t1"))
+    key = store.add_incident(
+        _inc(task_id="t2", verdict="unknown", rule="missing_targets")
+    )
+    store.tombstone(key, "audit")
+    # 在册视图只剩未打墓碑的一条
+    live = store.incidents()
+    assert len(live) == 1 and live[0].task_id == "t1"
+    # 仓库卡不再出现被打墓碑的模式
+    card = store.card_for("repo-a", current_tree="a" * 16)
+    assert "missing_targets" not in card
+    # 聚类视图同步收窄
+    records = store.consolidate()
+    assert all(r.rule != "missing_targets" for r in records)
+    # 加严回灌只数在册事件
+    boost = store.scrutiny_for("repo-a", "a" * 16)
+    assert boost is not None and boost.reason.startswith("1 fresh")
+    # 原始账完整：两行都在（墓碑不删账）
+    raw = (tmp_path / "incidents.jsonl").read_text(encoding="utf-8")
+    assert len(raw.strip().splitlines()) == 2
+
+
 # ---- ② 聚类与仓库卡 ----
 
 

@@ -308,9 +308,21 @@ class MemoryStore:
         return key
 
     def incidents(self, repo_fp: str | None = None) -> list[GateIncident]:
-        out = [GateIncident.model_validate(d) for d in _read_jsonl(self._incidents_path)]
-        if repo_fp is not None:
-            out = [i for i in out if i.repo_fp == repo_fp]
+        """在册事件（**墓碑过滤**——与 pairs 的 recall 同一失效纪律）。
+
+        打墓碑的事件不再进仓库卡 / 聚类 / 加严回灌，只留在 incidents.jsonl
+        原始账里可供审计（墓碑不删账）。复活拦截在 add_incident 的墓碑检查
+        处，先于本方法的幂等去重——过滤不影响复活语义。
+        """
+        tomb = self._tombstoned()
+        out: list[GateIncident] = []
+        for d in _read_jsonl(self._incidents_path):
+            inc = GateIncident.model_validate(d)
+            if incident_key(inc) in tomb:
+                continue
+            if repo_fp is not None and inc.repo_fp != repo_fp:
+                continue
+            out.append(inc)
         return out
 
     def consolidate(self) -> list[ModeRecord]:
@@ -506,6 +518,13 @@ def reuse_score(
 #   从对话里抽事实再 ADD/UPDATE/DELETE，我们的证据本来就是结构化事件——
 #   记忆写入是物化，不是抽取；Letta 的 sleep-time compute 在这里退化为
 #   一次批间纯函数调用。
+#
+# 两条诚实边界（企业级口径下不冒充已解决，ADR-014 范围裁决内的取舍）：
+# - **单写者假设**：本存储无跨进程锁——两进程同时 add/consolidate 可能丢行
+#   或丢重写（追加 vs 原子重写无仲裁）。当前唯一写方是评测 driver 与单
+#   REPL 进程，纪律上不并发；多写者需要文件锁或 SQLite WAL，属已知边界。
+# - **incidents 无容量上限**：pairs 有 200 封顶（淘汰即墓碑），incidents 按
+#   「账本」定位只增不删——规模治理留给批次归档，读侧成本 O(N) 全量解析。
 
 # 封闭枚举：来源只允许闸门生产路径（gate = 运行时 verify 落账；eval =
 # 评测账本物化）。agent 侧没有任何合法入口——self-echo 从类型上被排除。
