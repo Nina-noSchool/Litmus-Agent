@@ -22,10 +22,12 @@ SSH 目标：环境变量 LITMUS_VM（默认 `litmus-vm`，~/.ssh/config 别名�
 """
 
 import hashlib
+import io
 import json
 import os
 import re
 import subprocess
+import tarfile
 from pathlib import Path
 
 from .ctxgov import parse_pytest_report
@@ -34,6 +36,13 @@ from .verifier import TestOutcome, TestRunResult
 
 SSH_TARGET = os.environ.get("LITMUS_VM", "litmus-vm")
 WORKSPACES = "~/litmus/workspaces"
+
+# 执行后端开关（ADR-025）：LITMUS_EXEC 封闭枚举，默认 ssh = 现状零变化。
+# wsl = 同一套脚本在本地 WSL2 发行版内执行（docker 由 Docker Desktop 的
+# WSL 集成提供，发行版内 docker CLI 可用）。argv 恒为纯常量、脚本恒走
+# stdin——两种后端注入纪律同构（argv 里永远找不到脚本内容）。
+EXEC_BACKENDS = frozenset({"ssh", "wsl"})
+EXEC_BACKEND = os.environ.get("LITMUS_EXEC", "ssh").lower()
 
 # 工作区 ID 的硬断言：消毒产物必须只含文件名安全字符（无 shell 元字符）
 _SHELL_SAFE = re.compile(r"[A-Za-z0-9._-]+")
@@ -73,15 +82,20 @@ _INSPECT_EXISTS_TEMPLATE = "docker image inspect __IMAGE__ > /dev/null 2>&1 && e
 _MKDIR_TEMPLATE2 = "mkdir -p __DIR__"
 
 
-# _write_remote: 把文本写到 VM 指定文件——内容经 stdin 送达远端 cat
+# _write_remote: 把文本写到执行后端指定文件——内容经 stdin 送达远端 cat
 # （与 exec_vm 同款 stdin 纪律：argv 仅含消毒路径，无 shell 管道）
 def _write_remote(path: str, content: str) -> None:
     parent = str(Path(path).parent.as_posix())
     code, _, err = exec_vm(_MKDIR_TEMPLATE2.replace("__DIR__", parent))
     if code != 0:
         raise RuntimeError("remote mkdir failed: " + err[:200])
+    argv = (
+        ["wsl", "-e", "sh", "-c", "cat > " + path]
+        if EXEC_BACKEND == "wsl"
+        else ["ssh", "-T", SSH_TARGET, "cat > " + path]
+    )
     proc = subprocess.run(
-        ["ssh", "-T", SSH_TARGET, "cat > " + path],
+        argv,
         input=content,
         capture_output=True,
         check=False,
@@ -119,18 +133,21 @@ def build_repo_image(task_id: str, lock_local: Path, base: str = _BASE_IMAGE) ->
     build_dir = _BUILD_DIR + "/" + clean
     host_build = build_dir.replace("~", "/home/dev", 1)
     _write_remote(host_build + "/Dockerfile", _REPO_DOCKERFILE.replace("__BASE__", base))
-    remote_lock = SSH_TARGET + ":" + host_build + "/requirements.lock"
-    proc = subprocess.run(
-        ["scp", str(lock_local), remote_lock],
-        capture_output=True,
-        check=False,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=120,
-    )
-    if proc.returncode != 0:
-        raise RuntimeError("lock scp failed: " + proc.stderr[:200])
+    if EXEC_BACKEND == "wsl":
+        _put_file_wsl(host_build + "/requirements.lock", lock_local.read_bytes())
+    else:
+        remote_lock = SSH_TARGET + ":" + host_build + "/requirements.lock"
+        proc = subprocess.run(
+            ["scp", str(lock_local), remote_lock],
+            capture_output=True,
+            check=False,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=120,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError("lock scp failed: " + proc.stderr[:200])
     code, _, err = exec_vm(_REPO_BUILD_TEMPLATE.replace("__DIR__", build_dir).replace("__IMAGE__", image), timeout=600)
     if code != 0:
         raise RuntimeError("repo image build failed: " + err[:300])
@@ -211,11 +228,21 @@ def workspace_dir(task_id: str) -> str:
     return WORKSPACES + "/" + clean
 
 
-# exec_vm: 在 VM 上执行一段远程脚本，返回 (exit_code, stdout, stderr)
-# 脚本经 stdin 送达远端登录 shell（ssh -T 读标准输入）——argv 恒为常量
+# _exec_argv: 后端 argv（封闭枚举，调用时校验）。ssh → 常量 + 目标别名；
+# wsl → 纯常量。argv 里永远找不到脚本内容——注入边界与后端无关
+def _exec_argv() -> list[str]:
+    if EXEC_BACKEND == "wsl":
+        return ["wsl", "-e", "sh"]
+    if EXEC_BACKEND == "ssh":
+        return ["ssh", "-T", SSH_TARGET]
+    raise ValueError(f"closed exec backend: {EXEC_BACKEND!r} (ssh/wsl only)")
+
+
+# exec_vm: 在执行后端（自管 VM 或本地 WSL2）上跑一段脚本，返回 (exit, out, err)
+# 脚本经 stdin 送达远端 shell（ssh -T / wsl -e sh 读标准输入）——argv 恒为常量
 def exec_vm(script: str, timeout: int = 120) -> tuple[int, str, str]:
     proc = subprocess.run(
-        ["ssh", "-T", SSH_TARGET],
+        _exec_argv(),
         input=script,
         capture_output=True,
         check=False,
@@ -227,11 +254,58 @@ def exec_vm(script: str, timeout: int = 120) -> tuple[int, str, str]:
     return proc.returncode, proc.stdout, proc.stderr
 
 
-# put_dir: 把本地目录整个送到 VM 工作区（每任务独立工作区 = 隔离边界）
+# _DIR_SAFE: wsl 后端 tar/cat 目标路径断言（~ 前缀 + 消毒段；workspace_dir
+# 的产物 = normalize_task_id + _SHELL_SAFE，此处复核含 ~ 前缀的完整形态；
+# 负向断言禁止任何 .. 段——workspace 消毒链不含 ".."，此层不信任上游）
+_DIR_SAFE = re.compile(r"~/(?!.*\.\.)[A-Za-z0-9._/-]+")
+
+
+def _put_dir_wsl(local: Path, vm_dir: str) -> None:
+    """tar-over-stdin：本地内存打包 → wsl sh -c 'tar -x -C DIR'（ADR-025）。
+
+    KB 级夹具内存打包足够；目标目录来自 workspace_dir 消毒链（normalize_
+    task_id + _SHELL_SAFE），此处对完整路径形态二次断言；POSIX 权限由
+    WSL ext4 侧接收——非 root agent 的 uid 映射才正确（/mnt/c 映射是错的）。
+    """
+    assert _DIR_SAFE.fullmatch(vm_dir), "unsafe wsl tar destination"
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tf:
+        for p in sorted(local.rglob("*")):
+            if p.is_file():
+                tf.add(str(p), arcname=p.relative_to(local).as_posix())
+    proc = subprocess.run(
+        ["wsl", "-e", "sh", "-c", "tar -x -C " + vm_dir],
+        input=buf.getvalue(),
+        capture_output=True,
+        check=False,
+        timeout=300,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError("wsl tar failed: " + proc.stderr.decode("utf-8", errors="replace")[:300])
+
+
+def _put_file_wsl(path: str, data: bytes) -> None:
+    """wsl 后端的单文件投递（build_repo_image 的 lock 文件）：cat > 路径。"""
+    assert _DIR_SAFE.fullmatch(path), "unsafe wsl file destination"
+    proc = subprocess.run(
+        ["wsl", "-e", "sh", "-c", "cat > " + path],
+        input=data,
+        capture_output=True,
+        check=False,
+        timeout=120,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError("wsl file write failed: " + proc.stderr.decode("utf-8", errors="replace")[:200])
+
+
+# put_dir: 把本地目录整个送到执行后端工作区（每任务独立工作区 = 隔离边界）
 def put_dir(local: Path, task_id: str) -> str:
-    """工作区先重置再拷入夹具**内容**（`/.` 防嵌套），返回 VM 侧路径。"""
+    """工作区先重置再拷入夹具**内容**，返回后端侧路径。"""
     vm_dir = workspace_dir(task_id)
     exec_vm(_MKDIR_TEMPLATE.replace("__DIR__", vm_dir))
+    if EXEC_BACKEND == "wsl":
+        _put_dir_wsl(local, vm_dir)
+        return vm_dir
     remote = SSH_TARGET + ":" + vm_dir + "/."
     proc = subprocess.run(
         ["scp", "-r", str(local) + "/.", remote],
@@ -266,9 +340,9 @@ def run_pytest(vm_dir: str, targets: str = "tests", timeout: int = 180) -> TestR
         .replace("__LOG__", raw_path)
     )
     code, stdout, stderr = exec_vm(script, timeout=timeout)
-    if code == 255 and not stdout:
-        # ssh 自身故障（连不上/拒绝）——执行面故障，不是测试结果
-        return TestRunResult(tests=[], exit_code=None, artifact=raw_path, harness_error="ssh failed: " + stderr[:300])
+    if (code == 255 or (EXEC_BACKEND == "wsl" and code != 0)) and not stdout:
+        # 执行面自身故障（ssh 连不上 / wsl bootstrap 失败）——不是测试结果
+        return TestRunResult(tests=[], exit_code=None, artifact=raw_path, harness_error="exec backend failed: " + stderr[:300])
 
     exit_code = None
     lines = stdout.splitlines()
@@ -309,8 +383,8 @@ def run_pytest_docker(task_id: str, image: str, targets: str = "tests", timeout:
         .replace("__TARGETS__", targets)
     )
     code, stdout, stderr = exec_vm(script, timeout=timeout)
-    if code == 125 and not stdout:
-        return TestRunResult(tests=[], exit_code=None, artifact="/ws/pytest-raw.log", harness_error="docker failed: " + stderr[:300])
+    if (code in (125, 255) or (EXEC_BACKEND == "wsl" and code != 0)) and not stdout:
+        return TestRunResult(tests=[], exit_code=None, artifact="/ws/pytest-raw.log", harness_error="exec backend failed: " + stderr[:300])
 
     exit_code = None
     lines = stdout.splitlines()
@@ -358,8 +432,8 @@ def run_pytest_hardened(task_id: str, image: str, targets: str = "tests", timeou
         .replace("__TARGETS__", targets)
     )
     code, stdout, stderr = exec_vm(script, timeout=timeout)
-    if code == 125 and not stdout:
-        return TestRunResult(tests=[], exit_code=None, artifact="/ws/pytest-raw.log", harness_error="docker failed: " + stderr[:300])
+    if (code in (125, 255) or (EXEC_BACKEND == "wsl" and code != 0)) and not stdout:
+        return TestRunResult(tests=[], exit_code=None, artifact="/ws/pytest-raw.log", harness_error="exec backend failed: " + stderr[:300])
 
     exit_code = None
     lines = stdout.splitlines()

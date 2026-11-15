@@ -1,12 +1,12 @@
 <div align="center">
 
-![tests](https://img.shields.io/badge/tests-455%20passed-brightgreen)
+![tests](https://img.shields.io/badge/tests-466%20passed-brightgreen)
 ![python](https://img.shields.io/badge/python-3.12-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
 ![engine](https://img.shields.io/badge/engine-1426_LoC-informational)
 ![governance](https://img.shields.io/badge/governance-~3200_LoC-red)
 
-**engine-1426_LoC** · 44 files · 8,630 physical lines · 6,682 net
+**engine-1426_LoC** · 44 files · 8,704 physical lines · 6,737 net
 
 [简体中文](./README.md) | [English](./README_EN.md)
 
@@ -56,7 +56,7 @@ flowchart TD
         ST["staging 工作区（agent 可改）"]
         TR --> AG --> ST
     end
-    subgraph W2["验证世界（VM + Docker）"]
+    subgraph W2["验证世界（容器执行面）"]
         SYNC["世界差分镜像同步"]
         SB["断网容器跑测<br/>非 root · python -I · 只读 venv"]
         GATE["三态判定器 + 四关防作弊"]
@@ -103,7 +103,7 @@ REPL 内常用命令：`/help`、`/tokens`、`/diff`、`/undo`、`/plan`、`/sav
 
 ## 🔬 30 分钟复现最小 demo
 
-前置：Python 3.12+、Docker、一台可达的 Linux VM（ssh 别名 `litmus-vm`）、任一 OpenAI 兼容 API key。
+前置：Python 3.12+、Docker（本机 Docker Desktop：设 `LITMUS_EXEC=wsl`；或一台 SSH 可达的 Linux VM：设 `LITMUS_VM=litmus-vm`）、任一 OpenAI 兼容 API key。
 
 ```bat
 :: .env 写入 API key
