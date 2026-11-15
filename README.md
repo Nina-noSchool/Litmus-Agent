@@ -1,12 +1,12 @@
 <div align="center">
 
-![tests](https://img.shields.io/badge/tests-467%20passed-brightgreen)
+![tests](https://img.shields.io/badge/tests-484%20passed-brightgreen)
 ![python](https://img.shields.io/badge/python-3.12-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
-![engine](https://img.shields.io/badge/engine-1426_LoC-informational)
+![engine](https://img.shields.io/badge/engine-1634_LoC-informational)
 ![governance](https://img.shields.io/badge/governance-~3200_LoC-red)
 
-**engine-1426_LoC** · 44 files · 8,723 physical lines · 6,748 net
+**engine-1634_LoC** · 45 files · 8,992 physical lines · 6,956 net
 
 [简体中文](./README.md) | [English](./README_EN.md)
 
@@ -178,11 +178,11 @@ src/litmus/
 ├── transactions.py     # 事务级回滚（worktree + 树哈希）
 ├── regression.py       # 回归任务定义与双清单采集
 ├── strategy.py         # 策略制品与双闸门
-└── ...                 # 共 44 文件
+└── ...                 # 共 45 文件（含 tools/web.py 联网工具）
 ```
 
 <details>
-<summary>全部 44 模块</summary>
+<summary>全部 45 模块</summary>
 
 | 模块 | 职责 |
 |---|---|
@@ -217,7 +217,7 @@ src/litmus/
 | `taskrunner.py` | 任务执行器 |
 | `transactions.py` | 事务级回滚 |
 | `verifier.py` | 三态判定器 |
-| `tools/` | 工具集（bash/edit/read/write/grep/glob/todo/agent/mtimetrack） |
+| `tools/` | 工具集（bash/edit/read/write/grep/glob/todo/agent/web_fetch/web_search/mtimetrack） |
 </details>
 
 ## 📄 License

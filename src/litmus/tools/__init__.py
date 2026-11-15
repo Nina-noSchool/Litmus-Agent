@@ -7,6 +7,7 @@ from .glob_tool import GlobTool
 from .grep import GrepTool
 from .read import ReadFileTool
 from .todo import TodoWriteTool
+from .web import WebFetchTool, WebSearchTool
 from .write import WriteFileTool
 
 ALL_TOOLS = [
@@ -18,5 +19,7 @@ ALL_TOOLS = [
     GrepTool(),
     TodoWriteTool(),
     AgentTool(),
+    WebFetchTool(),
+    WebSearchTool(),
 ]
 
