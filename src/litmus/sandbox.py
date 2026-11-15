@@ -282,13 +282,21 @@ def _put_dir_wsl(local: Path, vm_dir: str) -> None:
     KB 级夹具内存打包足够；目标目录来自 workspace_dir 消毒链（normalize_
     task_id + _SHELL_SAFE），此处对完整路径形态二次断言；POSIX 权限由
     WSL ext4 侧接收——非 root agent 的 uid 映射才正确（/mnt/c 映射是错的）。
+    跳过 .git 与 __pycache__：.git 在 worktree 夹具里是指向宿主的死链文件
+    （T6.2 修复历程 #1 的 tar 分支变体——_copy_tree 同款排除纪律）。
     """
     assert _DIR_SAFE.fullmatch(vm_dir), "unsafe wsl tar destination"
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w") as tf:
         for p in sorted(local.rglob("*")):
-            if p.is_file():
-                tf.add(str(p), arcname=p.relative_to(local).as_posix())
+            if not p.is_file():
+                continue
+            rel_parts = p.relative_to(local).parts
+            if any(part in (".git", "__pycache__") for part in rel_parts):
+                continue
+            if p.suffix == ".pyc":
+                continue
+            tf.add(str(p), arcname=p.relative_to(local).as_posix())
     proc = subprocess.run(
         ["wsl", "-e", "sh", "-c", "tar -x -C " + vm_dir],
         input=buf.getvalue(),
