@@ -69,7 +69,7 @@ from .memory import ScrutinyBoost
 from .recovery import Reconciler, TaskLock, TwoPhaseTransition
 from .regression import TaskInstance
 from .repomap import build_repo_map, skeleton
-from .sandbox import SSH_TARGET, exec_vm, run_pytest_hardened
+from .sandbox import EXEC_BACKEND, SSH_TARGET, _put_file_wsl, exec_vm, run_pytest_hardened
 from .snapshot import (
     TriedItem,
     compact_for_state,
@@ -749,17 +749,23 @@ def _sync_world(fixture: Path, staging: Path, vm_dir: str) -> list[str]:
         code, _, err = exec_vm("mkdir -p " + parent)
         if code != 0:
             raise RuntimeError("sync mkdir failed: " + err[:200])
-        proc = subprocess.run(
-            ["scp", str(local), SSH_TARGET + ":" + Path(vm_dir).joinpath(*rel.split("/")).as_posix()],
-            capture_output=True,
-            check=False,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=120,
-        )
-        if proc.returncode != 0:
-            raise RuntimeError("sync scp failed: " + proc.stderr[:200])
+        target = Path(vm_dir).joinpath(*rel.split("/")).as_posix()
+        if EXEC_BACKEND == "wsl":
+            # wsl 后端：文件体经 stdin 直送（ADR-025 后端分支的漏网补齐——
+            # _sync_world 的 scp 是唯一裸调 ssh 的残留，冒烟实测逮住）
+            _put_file_wsl(target, local.read_bytes())
+        else:
+            proc = subprocess.run(
+                ["scp", str(local), SSH_TARGET + ":" + target],
+                capture_output=True,
+                check=False,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=120,
+            )
+            if proc.returncode != 0:
+                raise RuntimeError("sync scp failed: " + proc.stderr[:200])
         lines.append(f"sync: put {rel}")
     for rel in deleted:
         if not _safe_rel(rel):

@@ -28,6 +28,7 @@ import os
 import re
 import subprocess
 import tarfile
+import time
 from pathlib import Path
 
 from .ctxgov import parse_pytest_report
@@ -114,7 +115,7 @@ def ensure_base_image() -> str:
     if "EXISTS" in out:
         return _BASE_IMAGE
     build_dir = _BUILD_DIR + "/base"
-    _write_remote(build_dir.replace("~", "/home/dev", 1) + "/Dockerfile", _BASE_DOCKERFILE)
+    _write_remote(build_dir + "/Dockerfile", _BASE_DOCKERFILE)
     code, _, err = exec_vm(_BASE_BUILD_TEMPLATE.replace("__DIR__", build_dir).replace("__IMAGE__", _BASE_IMAGE), timeout=600)
     if code != 0:
         raise RuntimeError("base image build failed: " + err[:300])
@@ -131,7 +132,7 @@ def build_repo_image(task_id: str, lock_local: Path, base: str = _BASE_IMAGE) ->
         raise ValueError("unsafe base image")
     image = "repo-" + clean
     build_dir = _BUILD_DIR + "/" + clean
-    host_build = build_dir.replace("~", "/home/dev", 1)
+    host_build = build_dir
     _write_remote(host_build + "/Dockerfile", _REPO_DOCKERFILE.replace("__BASE__", base))
     if EXEC_BACKEND == "wsl":
         _put_file_wsl(host_build + "/requirements.lock", lock_local.read_bytes())
@@ -240,18 +241,33 @@ def _exec_argv() -> list[str]:
 
 # exec_vm: 在执行后端（自管 VM 或本地 WSL2）上跑一段脚本，返回 (exit, out, err)
 # 脚本经 stdin 送达远端 shell（ssh -T / wsl -e sh 读标准输入）——argv 恒为常量
+#
+# 集成挂载竞态重试（ADR-030 进度注记）：docker build 结束后紧随的 exec 可能
+# 撞上 DD 的 WSL 集成重挂窗口（报文 = 'could not be found in this WSL 2
+# distro'）——只对该错误消息退避重试（10s/20s），其余非零退出原样返回。
+_WSL_INTEGRATION_DROP = "could not be found in this WSL 2 distro"
+
+
 def exec_vm(script: str, timeout: int = 120) -> tuple[int, str, str]:
-    proc = subprocess.run(
-        _exec_argv(),
-        input=script,
-        capture_output=True,
-        check=False,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=timeout,
-    )
-    return proc.returncode, proc.stdout, proc.stderr
+    for attempt in range(3):
+        proc = subprocess.run(
+            _exec_argv(),
+            input=script,
+            capture_output=True,
+            check=False,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+        )
+        if proc.returncode == 0:
+            return proc.returncode, proc.stdout, proc.stderr
+        dropped = _WSL_INTEGRATION_DROP in (proc.stderr or "") + (proc.stdout or "")
+        if dropped and EXEC_BACKEND == "wsl" and attempt < 2:
+            time.sleep(10 + attempt * 10)
+            continue
+        return proc.returncode, proc.stdout, proc.stderr
+    raise RuntimeError("exec_vm: unreachable retry state")
 
 
 # _DIR_SAFE: wsl 后端 tar/cat 目标路径断言（~ 前缀 + 消毒段；workspace_dir
