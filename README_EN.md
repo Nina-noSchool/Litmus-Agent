@@ -1,12 +1,12 @@
 <div align="center">
 
-![tests](https://img.shields.io/badge/tests-493%20passed-brightgreen)
+![tests](https://img.shields.io/badge/tests-505%20passed-brightgreen)
 ![python](https://img.shields.io/badge/python-3.12-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
-![engine](https://img.shields.io/badge/engine-1634_LoC-informational)
+![engine](https://img.shields.io/badge/engine-1829_LoC-informational)
 ![governance](https://img.shields.io/badge/governance-~3200_LoC-red)
 
-**engine-1634_LoC** · 45 files · 9,028 physical lines · 6,981 net
+**engine-1829_LoC** · 46 files · 9,268 physical lines · 7,179 net
 
 [简体中文](./README.md) | **English**
 
@@ -179,11 +179,11 @@ src/litmus/
 ├── transactions.py     # Transactional rollback (worktree + tree hash)
 ├── regression.py       # Regression task definition & dual-list collection
 ├── strategy.py         # Strategy artifacts & double gates
-└── ...                 # 45 files total (incl. tools/web.py)
+└── ...                 # 46 files total (incl. tools/web.py, tools/gh.py)
 ```
 
 <details>
-<summary>All 45 modules</summary>
+<summary>All 46 modules</summary>
 
 | Module | Responsibility |
 |---|---|
@@ -218,7 +218,7 @@ src/litmus/
 | `taskrunner.py` | Task executor |
 | `transactions.py` | Transactional rollback |
 | `verifier.py` | Three-state verifier |
-| `tools/` | Tool suite (bash/edit/read/write/grep/glob/todo/agent/web_fetch/web_search/mtimetrack) |
+| `tools/` | Tool suite (bash/edit/read/write/grep/glob/todo/agent/web_fetch/web_search/gh_issue/gh_ci/gh_pr_create/mtimetrack) |
 </details>
 
 ## 📄 License

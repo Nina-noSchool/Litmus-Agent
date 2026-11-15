@@ -24,7 +24,10 @@ class Permission:
     """会话级授权状态。自身不弹提示：CLI 把 `ask` 回调传进来，
     唯一的 I/O 是那个可选的"总是允许"存储。"""
 
-    READ_ONLY = frozenset({"read_file", "glob", "grep", "todo_write"})
+    READ_ONLY = frozenset({
+        "read_file", "glob", "grep", "todo_write",
+        "gh_issue", "gh_ci",  # ADR-028：GitHub 只读工具；gh_pr_create 不在——对外变更需审批
+    })
 
     # __init__: 初始化授权回调、白名单与持久化存储
     def __init__(self, ask=None, allow_all: bool = False, persist_path: Path | None = None):

@@ -3,6 +3,7 @@
 from .agent import AgentTool
 from .bash import BashTool
 from .edit import EditFileTool
+from .gh import GhCiTool, GhIssueTool, GhPrCreateTool
 from .glob_tool import GlobTool
 from .grep import GrepTool
 from .read import ReadFileTool
@@ -21,5 +22,8 @@ ALL_TOOLS = [
     AgentTool(),
     WebFetchTool(),
     WebSearchTool(),
+    GhIssueTool(),
+    GhCiTool(),
+    GhPrCreateTool(),
 ]
 
