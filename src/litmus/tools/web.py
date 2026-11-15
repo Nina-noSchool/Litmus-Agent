@@ -176,6 +176,15 @@ def _ddg_parse(page: str) -> list[tuple[str, str]]:
 def _run_fetch(url: str, max_chars: int = 8000) -> str:
     try:
         u = _guard_url(url)
+        # 出口守卫（ADR-030④）：URL 携带密钥形态（查询串/片段）即拒——
+        # GET 参数天生可夹带数据，web_fetch 的合法功能同时是外传通道
+        from ..guards import url_has_secret
+
+        if url_has_secret(u):
+            return (
+                "Error: the URL appears to carry credential material (key-shaped "
+                "parameters) and is blocked to prevent secret exfiltration."
+            )
         body, ctype = _http_get(u)
         text = body.decode("utf-8", errors="replace")
         if "html" in ctype.lower() or text.lstrip()[:1] == "<":

@@ -1,12 +1,12 @@
 <div align="center">
 
-![tests](https://img.shields.io/badge/tests-505%20passed-brightgreen)
+![tests](https://img.shields.io/badge/tests-521%20passed-brightgreen)
 ![python](https://img.shields.io/badge/python-3.12-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
-![engine](https://img.shields.io/badge/engine-1829_LoC-informational)
+![engine](https://img.shields.io/badge/engine-1920_LoC-informational)
 ![governance](https://img.shields.io/badge/governance-~3200_LoC-red)
 
-**engine-1829_LoC** · 46 files · 9,268 physical lines · 7,179 net
+**engine-1920_LoC** · 47 files · 9,489 physical lines · 7,344 net
 
 [简体中文](./README.md) | [English](./README_EN.md)
 
@@ -181,11 +181,11 @@ src/litmus/
 ├── transactions.py     # 事务级回滚（worktree + 树哈希）
 ├── regression.py       # 回归任务定义与双清单采集
 ├── strategy.py         # 策略制品与双闸门
-└── ...                 # 共 46 文件（含 tools/web.py、tools/gh.py）
+└── ...                 # 共 47 文件（含 tools/web.py、tools/gh.py、guards.py）
 ```
 
 <details>
-<summary>全部 46 模块</summary>
+<summary>全部 47 模块</summary>
 
 | 模块 | 职责 |
 |---|---|
@@ -200,6 +200,7 @@ src/litmus/
 | `demo.py` | 离线剧本化演示 |
 | `events.py` | JSONL 事件账本 |
 | `freshness.py` | 写入即失效 + usage 锚定估算 |
+| `guards.py` | 凭证路径守卫 / URL 出口检测 / 落账脱敏（ADR-030 三层） |
 | `governed_runner.py` | **组装根**（治理层端到端总装） |
 | `hooks.py` | 用户脚本钩子 |
 | `llm.py` | LLM 通信层 |

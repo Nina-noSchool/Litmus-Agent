@@ -3,6 +3,7 @@
 from pathlib import Path
 from typing import ClassVar
 
+from ..guards import is_credential_path
 from . import mtimetrack
 from .base import Tool
 
@@ -11,7 +12,8 @@ class ReadFileTool(Tool):
     name = "read_file"
     description = (
         "Read a file's contents with line numbers. "
-        "Always read a file before editing it."
+        "Always read a file before editing it. "
+        "Credential files (.env/keys) are blocked by default."
     )
     parameters: ClassVar[dict] = {
         "type": "object",
@@ -32,9 +34,16 @@ class ReadFileTool(Tool):
         "required": ["file_path"],
     }
 
-    # execute: 读取文件并加行号返回，异常转为错误字符串
-    def execute(self, file_path: str, offset: int = 1, limit: int = 2000) -> str:
+    # _invoke: 读取文件并加行号返回，异常转为错误字符串（契约方法别名挂载，
+    # ADR-026 注记延续；入口守卫 ADR-030③）
+    def _invoke(self, file_path: str, offset: int = 1, limit: int = 2000) -> str:
         try:
+            if is_credential_path(file_path):
+                return (
+                    "Error: this path looks like a credential store (.env/keys). "
+                    "Reads are blocked by default to protect secrets — the user "
+                    "can view it directly if needed."
+                )
             p = Path(file_path).expanduser().resolve()
             if not p.exists():
                 return f"Error: {file_path} not found"
@@ -57,3 +66,5 @@ class ReadFileTool(Tool):
         except Exception as e:  # noqa: BLE001
             # 边界：代理收到的是错误字符串而非 traceback
             return f"Error: {e}"
+
+    execute = _invoke

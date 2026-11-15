@@ -11,8 +11,10 @@
 
 import concurrent.futures
 import inspect
+import json
+import re
 
-from .context import ContextManager
+from .context import ContextManager, estimate_tokens
 from .llm import LLM
 from .permissions import Permission
 from .prompt import PLAN_MODE_PROMPT, system_prompt
@@ -50,6 +52,14 @@ class Agent:
                 t._parent_agent = self
 
         self._todo = next((t for t in self.tools if isinstance(t, TodoWriteTool)), None)
+        # 工具 schema 的 token 开销估算（ADR-030①）：schema 不在 messages 里
+        # 但真实计入 prompt_tokens——校准的分母必须含它（一次性缓存）
+        try:
+            self._schema_tokens = estimate_tokens(
+                [{"role": "system", "content": json.dumps(self._tool_schemas())}]
+            )
+        except (TypeError, ValueError):
+            self._schema_tokens = 0
 
     # _full_messages: 把 system（+规划提示+任务清单）与历史消息拼成发给模型的完整消息
     def _full_messages(self) -> list[dict]:
@@ -79,12 +89,15 @@ class Agent:
 
         # 在最多 max_rounds 轮内循环：LLM 与工具调用交替进行
         for _ in range(self.max_rounds):
-            # 请求 LLM：送入完整历史消息与工具 schema，回调实时透传
-            resp = self.llm.chat(
-                messages=self._full_messages(),
-                tools=self._tool_schemas(),
-                on_token=on_token,
-                on_reasoning=on_reasoning,
+            # 请求 LLM：送入完整历史消息与工具 schema，回调实时透传；
+            # 上下文超限类错误走分类恢复（ADR-030②：强制折叠 + 单次重试）
+            resp = self._chat_with_recovery(on_token, on_reasoning)
+
+            # 校准：provider 回报的真实 prompt tokens 对比本地估算
+            # （分母含 schema 开销——校准系数随后修正三层阈值判定）
+            self.context.record_usage(
+                getattr(resp, "prompt_tokens", 0) or 0,
+                estimate_tokens(self._full_messages()) + self._schema_tokens,
             )
 
             # 没有工具调用 -> LLM 认为干完了，返回文本（唯一正常出口）
@@ -133,6 +146,50 @@ class Agent:
             self.context.maybe_compress(self.messages, self.llm)
 
         return "(reached maximum tool-call rounds)"
+
+    # _is_context_overflow: 识别上下文超限类错误（报文特征匹配）
+    @staticmethod
+    def _is_context_overflow(e: Exception) -> bool:
+        """报文特征识别：各家 provider 的 context 超限 400 文案归一到一类。"""
+        text = str(e).lower()
+        return bool(re.search(
+            r"context (length|window)|maximum context|prompt is too long"
+            r"|too many tokens|reduce the length",
+            text,
+        ))
+
+    # _chat_with_recovery: 溢出分类恢复（ADR-030②）——强制折叠后重试一次
+    def _chat_with_recovery(self, on_token=None, on_reasoning=None):
+        """溢出分类恢复：非上下文错误原样上抛；上下文错误强制折叠重试一次，
+        仍超限则终止并给出可读归因（单次上限防循环烧钱）。"""
+        try:
+            return self.llm.chat(
+                messages=self._full_messages(),
+                tools=self._tool_schemas(),
+                on_token=on_token,
+                on_reasoning=on_reasoning,
+            )
+        except Exception as e:
+            if not self._is_context_overflow(e):
+                raise
+            # 可恢复路径：强制 hard_collapse（不等阈值）
+            self.context.force_collapse(self.messages, self.llm)
+            try:
+                return self.llm.chat(
+                    messages=self._full_messages(),
+                    tools=self._tool_schemas(),
+                    on_token=on_token,
+                    on_reasoning=on_reasoning,
+                )
+            except Exception as e2:
+                if self._is_context_overflow(e2):
+                    # 不可恢复路径：保护区+任务本身超限——重试无意义，明确终止
+                    raise RuntimeError(
+                        "Context still exceeds the model limit after forced "
+                        "compression. Reduce protected content or switch to a "
+                        "larger-context model."
+                    ) from e2
+                raise
 
     # _pre_hooks: 工具调用前的 PreToolUse 钩子，返回字符串即否决该调用
     def _pre_hooks(self, tc) -> str | None:

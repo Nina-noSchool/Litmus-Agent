@@ -123,6 +123,16 @@ class GuardedContextManager:
             messages, max_tokens=self.max_tokens, llm=llm, artifacts_dir=self._artifacts
         )
 
+    # record_usage: governed 侧阈值走状态边界压缩（compact_for_state），
+    # 动态校准留挂（ADR-030①：接口同面，接线后续）
+    def record_usage(self, actual: int, estimated: int) -> None:
+        return
+
+    # force_collapse: 溢出分类恢复（ADR-030②）在 governed 侧的对应物——
+    # 触发一次守卫版压缩（L4 折叠可展开优先）
+    def force_collapse(self, messages: list[dict], llm=None) -> None:
+        self.maybe_compress(messages, llm)
+
 
 _OUT_OF_WORLD = (
     "[WORLD BOUNDARY] 写入被拒绝：{path} 不在任务工作区 {staging} 内。"

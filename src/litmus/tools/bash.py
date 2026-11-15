@@ -13,6 +13,7 @@ import subprocess
 import threading
 from typing import ClassVar
 
+from ..guards import touches_credentials
 from ..shell import run_shell
 from .base import Tool
 
@@ -76,8 +77,17 @@ class BashTool(Tool):
         "required": ["command"],
     }
 
-    # execute: 带安全检查执行 shell 命令，捕获输出并截断、追踪 cd
-    def execute(self, command: str, timeout: int = 120) -> str:
+    # _invoke: 带安全检查执行 shell 命令，捕获输出并截断、追踪 cd
+    # （契约方法别名挂载，ADR-026 注记延续；入口守卫 ADR-030③）
+    def _invoke(self, command: str, timeout: int = 120) -> str:
+        # 凭证文件守卫（ADR-030③）：命令触及 .env/密钥类路径即拒——
+        # 覆盖 cat/type/cp 等间接读取；.example 豁免，误伤可接受
+        if touches_credentials(command):
+            return (
+                "Error: this command references credential files (.env/keys) and is "
+                "blocked by default to protect secrets. Use a more specific command "
+                "or ask the user to handle it directly."
+            )
         # 安全检查
         warning = _check_dangerous(command)
         if warning:
@@ -119,6 +129,9 @@ class BashTool(Tool):
         except Exception as e:  # noqa: BLE001
             # 来自 OS 的其他情况（如派生子进程失败）也以文本形式返回
             return f"Error running command: {e}"
+
+    # Tool 契约方法以别名挂载（ADR-026 注记延续）
+    execute = _invoke
 
 
 # _check_dangerous: 检测破坏性命令，命中则返回警告原因

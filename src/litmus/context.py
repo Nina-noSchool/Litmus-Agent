@@ -55,22 +55,45 @@ class ContextManager:
         self._snip_at = int(max_tokens * 0.50)    # 50% -> 裁剪工具输出
         self._summarize_at = int(max_tokens * 0.70)  # 70% -> LLM 摘要
         self._collapse_at = int(max_tokens * 0.90)   # 90% -> 硬折叠
+        # 动态校准（ADR-030①）：估算器对真实分词器的系统性偏差（代码约
+        # 3.5-4 字符/token，静态 2.8 会低估、阈值触发过晚），用 provider
+        # 每次回报的真实 prompt_tokens 滚动修正（EMA 0.7/0.3，夹在
+        # [0.5, 3] 防单次噪声）——模型换档不失效，无需静态分词表。
+        self._calibration = 1.0
+
+    # record_usage: 用一次真实回报校准估算系数
+    def record_usage(self, actual: int, estimated: int) -> None:
+        """provider 回报的真实 prompt_tokens 对比本地估算，滚动修正校准系数。"""
+        if not actual or actual <= 0 or estimated <= 0:
+            return  # ScriptedLLM 等无用量来源：跳过
+        factor = max(0.5, min(3.0, actual / estimated))
+        self._calibration = 0.7 * self._calibration + 0.3 * factor
+
+    # calibrated_estimate: 校准后的 token 估算（阈值判定的唯一口径）
+    def calibrated_estimate(self, messages: list[dict]) -> int:
+        return int(estimate_tokens(messages) * self._calibration)
+
+    # force_collapse: 溢出恢复的强制折叠（不等阈值，ADR-030②）
+    def force_collapse(self, messages: list[dict], llm: LLM | None = None) -> None:
+        """溢出兜底：立即硬折叠。供 agent 的溢出分类恢复调用。"""
+        if len(messages) > 2:
+            self._hard_collapse(messages, llm)
 
     # maybe_compress: 按需施压各层压缩，发生过压缩则返回 True
     def maybe_compress(self, messages: list[dict], llm: LLM | None = None) -> bool:
         """按需施加各层压缩。发生过压缩则返回 True。"""
-        current = estimate_tokens(messages)
+        current = self.calibrated_estimate(messages)
         compressed = False
 
         # 第 1 层：裁剪啰嗦的工具输出
         if current > self._snip_at and self._snip_tool_outputs(messages):
             compressed = True
-            current = estimate_tokens(messages)
+            current = self.calibrated_estimate(messages)
 
         # 第 2 层：用 LLM 摘要旧轮次
         if current > self._summarize_at and len(messages) > 10 and self._summarize_old(messages, llm, keep_recent=8):
             compressed = True
-            current = estimate_tokens(messages)
+            current = self.calibrated_estimate(messages)
 
         # 第 3 层：硬折叠——最后手段
         if current > self._collapse_at and len(messages) > 4:

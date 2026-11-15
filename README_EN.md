@@ -1,12 +1,12 @@
 <div align="center">
 
-![tests](https://img.shields.io/badge/tests-505%20passed-brightgreen)
+![tests](https://img.shields.io/badge/tests-521%20passed-brightgreen)
 ![python](https://img.shields.io/badge/python-3.12-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
-![engine](https://img.shields.io/badge/engine-1829_LoC-informational)
+![engine](https://img.shields.io/badge/engine-1920_LoC-informational)
 ![governance](https://img.shields.io/badge/governance-~3200_LoC-red)
 
-**engine-1829_LoC** · 46 files · 9,268 physical lines · 7,179 net
+**engine-1920_LoC** · 47 files · 9,489 physical lines · 7,344 net
 
 [简体中文](./README.md) | **English**
 
@@ -179,11 +179,11 @@ src/litmus/
 ├── transactions.py     # Transactional rollback (worktree + tree hash)
 ├── regression.py       # Regression task definition & dual-list collection
 ├── strategy.py         # Strategy artifacts & double gates
-└── ...                 # 46 files total (incl. tools/web.py, tools/gh.py)
+└── ...                 # 47 files total (incl. tools/web.py, tools/gh.py, guards.py)
 ```
 
 <details>
-<summary>All 46 modules</summary>
+<summary>All 47 modules</summary>
 
 | Module | Responsibility |
 |---|---|
@@ -198,6 +198,7 @@ src/litmus/
 | `demo.py` | Offline scripted demo |
 | `events.py` | JSONL event ledger |
 | `freshness.py` | Write invalidates reads |
+| `guards.py` | Credential path guard / URL egress check / persistence redaction (ADR-030) |
 | `governed_runner.py` | Assembly root (governance end-to-end integration) |
 | `hooks.py` | User script hooks |
 | `llm.py` | LLM communication layer |

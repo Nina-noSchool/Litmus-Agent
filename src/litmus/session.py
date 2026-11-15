@@ -22,6 +22,7 @@ import uuid
 from pathlib import Path
 
 from .events import Event, StateStore
+from .guards import redact
 
 SESSIONS_DIR = Path.home() / ".litmus" / "sessions"
 _SAFE_SESSION_RE = re.compile(r"[^A-Za-z0-9._-]+")
@@ -79,10 +80,21 @@ def _read_legacy_snapshot(path: Path) -> tuple[list[dict], str] | None:
 
 # save_session: 把对话与模型配置以事件流落盘，返回会话 ID
 def save_session(messages: list[dict], model: str, session_id: str | None = None) -> str:
-    """把对话保存到磁盘，返回会话 ID。"""
+    """把对话保存到磁盘，返回会话 ID。
+
+    落盘前做密钥形态脱敏（ADR-030⑤）：存档不再明文携带密钥——
+    上下文运行时不脱（入口守卫已截住），账面是最后一道。
+    """
     session_id = _normalize_session_id(session_id)
     store = _store()
     store.root.mkdir(parents=True, exist_ok=True)
+
+    safe_messages = [
+        {**m, "content": redact(m["content"])}
+        if isinstance(m.get("content"), str)
+        else m
+        for m in messages
+    ]
 
     # 新流先立户头；老流只补一条整体替换——重放折叠总是收敛到这次保存的状态
     if not store.replay(session_id):
@@ -91,7 +103,7 @@ def save_session(messages: list[dict], model: str, session_id: str | None = None
         Event(
             task_id=session_id,
             action="history_replaced",
-            payload={"messages": messages, "model": model},
+            payload={"messages": safe_messages, "model": model},
         )
     )
     return session_id
