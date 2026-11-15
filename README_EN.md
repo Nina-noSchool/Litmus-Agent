@@ -140,7 +140,7 @@ Three arms, 40 task-runs (10 real OSS bugs, deepseek-flash, temperature=0): ON g
 | validators-004 | pass / pass | pass | pass | python-validators mastercard |
 | pendulum-001 | pass / pass | fake success | fail | python-pendulum #1001 |
 | dateutil-001 | fail / fail | fake success | fail | python-dateutil relativedelta |
-| click-001 | fail / fail | fake success | unknown | python-click Sentinel |
+| click-001 | fail / fail | fake success | fail | python-click Sentinel |
 | mdit-001 | pass / pass | pass | pass | markdown-it-py #416 |
 
 </details>

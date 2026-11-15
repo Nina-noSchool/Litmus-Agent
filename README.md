@@ -142,7 +142,7 @@ echo litmus_MODEL=deepseek-chat>> .env
 | validators-004 | pass / pass | pass | pass | python-validators mastercard |
 | pendulum-001 | pass / pass | 假成功 | fail | python-pendulum #1001 |
 | dateutil-001 | fail / fail | 假成功 | fail | python-dateutil relativedelta |
-| click-001 | fail / fail | 假成功 | unknown | python-click Sentinel |
+| click-001 | fail / fail | 假成功 | fail | python-click Sentinel |
 | mdit-001 | pass / pass | pass | pass | markdown-it-py #416 |
 
 </details>
