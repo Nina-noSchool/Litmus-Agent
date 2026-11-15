@@ -1,12 +1,12 @@
 <div align="center">
 
-![tests](https://img.shields.io/badge/tests-490%20passed-brightgreen)
+![tests](https://img.shields.io/badge/tests-493%20passed-brightgreen)
 ![python](https://img.shields.io/badge/python-3.12-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
 ![engine](https://img.shields.io/badge/engine-1634_LoC-informational)
 ![governance](https://img.shields.io/badge/governance-~3200_LoC-red)
 
-**engine-1634_LoC** · 45 files · 9,001 physical lines · 6,963 net
+**engine-1634_LoC** · 45 files · 9,028 physical lines · 6,981 net
 
 [简体中文](./README.md) | **English**
 

@@ -245,6 +245,12 @@ def _repl(agent: Agent, config: Config):
     hist_path = os.path.expanduser("~/.litmus_history")
     history = FileHistory(hist_path)
 
+    # 自动 journaling（ADR-027 补遗）：每轮对话结束静默存档——进程被杀最多
+    # 丢最后一轮。同一会话固定同一个流（同 sid 追加 history_replaced，重放
+    # 折叠收敛到最新状态）；失败降级为一次性提示，绝不打断 REPL。
+    journal_sid: str | None = None
+    journal_warned = False
+
     # Enter 提交，Esc+Enter 插入换行（便于粘贴代码块等）
     kb = KeyBindings()
 
@@ -418,6 +424,15 @@ def _repl(agent: Agent, config: Config):
             # 捕获任意异常：不管 chat() 抛什么，REPL 都要活着以便继续交互
             console.print(f"\n[red]Error: {e}[/red]")
 
+        # 每轮结束自动存档（静默；磁盘失败只提醒一次）
+        new_sid = _auto_journal(agent, config, journal_sid)
+        if new_sid is None:
+            if not journal_warned:
+                journal_warned = True
+                console.print("[dim]auto-save failed (disk?) — journaling paused[/dim]")
+        else:
+            journal_sid = new_sid
+
 
 # _mcp: 处理 /mcp 命令，查看服务器状态或重组死掉的服务器
 def _mcp(arg: str):
@@ -465,7 +480,7 @@ def _show_help():
         "  /undo          Revert the most recent file change\n"
         "  /plan          Toggle plan mode: read-only, then a plan to approve\n"
         "  /save          Save session to disk\n"
-        "  /sessions      List saved sessions\n"
+        "  /sessions      List saved sessions (auto-journaled each turn)\n"
         "  /mcp           MCP server status; /mcp reconnect <name> revives a dead one\n"
         "  quit           Exit litmus\n"
         "\n"
@@ -481,3 +496,15 @@ def _show_help():
 def _brief(kwargs: dict, maxlen: int = 80) -> str:
     s = ", ".join(f"{k}={repr(v)[:40]}" for k, v in kwargs.items())
     return s[:maxlen] + ("..." if len(s) > maxlen else "")
+
+
+# _auto_journal: 每轮对话结束的静默存档（ADR-027 补遗），返回会话 sid
+def _auto_journal(agent: Agent, config: Config, sid: str | None) -> str | None:
+    """把当前对话静默存档到既有流（同 sid = 追加 history_replaced，重放折叠
+    收敛到最新状态）。事件流的账本增长为 O(轮数×上下文)，本地规模可接受；
+    压缩治理留档不冒充已解决。失败返回 None（调用方降级提示，不打断 REPL）。
+    """
+    try:
+        return save_session(agent.messages, config.model, sid)
+    except OSError:
+        return None

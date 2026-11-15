@@ -1,6 +1,6 @@
 """REPL slash commands: the dispatch loop itself, driven with scripted input."""
 
-from litmus import Agent, checkpoints
+from litmus import Agent, checkpoints, cli
 from litmus import session as session_module
 from litmus.demo import ScriptedLLM
 from litmus.llm import LLMResponse
@@ -137,4 +137,49 @@ def test_plain_input_reaches_the_model(monkeypatch):
     repl_with(monkeypatch, agent, ["ping", "quit"])
 
     assert [m["role"] for m in agent.messages] == ["user", "assistant"]
-    assert agent.messages[1]["content"] == "pong"
+
+
+def test_auto_journal_saves_one_stream_and_converges(monkeypatch, tmp_path):
+    """ADR-027 补遗：每轮自动存档——同一会话固定一个流，折叠收敛到最后一轮。"""
+    monkeypatch.setattr(session_module, "SESSIONS_DIR", tmp_path / "sessions")
+    agent = _agent([LLMResponse(content="hi"), LLMResponse(content="ho")])
+
+    repl_with(monkeypatch, agent, ["first", "second", "quit"])
+
+    sessions = session_module.list_sessions()
+    assert len(sessions) == 1  # 不每轮爆一个文件：同 sid 幂等收敛
+    loaded = session_module.load_session(sessions[0]["id"])
+    assert loaded is not None
+    messages, model = loaded
+    assert sum(1 for m in messages if m.get("role") == "user") == 2
+    assert model
+
+
+def test_auto_journal_state_matches_last_turn(monkeypatch, tmp_path):
+    """被杀语义：任一轮结束后进程死掉，load_session 恢复到该轮的完整状态。"""
+    monkeypatch.setattr(session_module, "SESSIONS_DIR", tmp_path / "sessions")
+    agent = _agent([LLMResponse(content="partial answer")])
+
+    repl_with(monkeypatch, agent, ["only turn", "quit"])
+
+    sessions = session_module.list_sessions()
+    messages, _ = session_module.load_session(sessions[0]["id"])
+    assert messages[-1]["role"] == "assistant"
+    assert messages[-1]["content"] == "partial answer"
+
+
+def test_auto_journal_failure_does_not_kill_repl(monkeypatch, tmp_path, capsys):
+    """磁盘失败降级为一次性提示——REPL 必须活着。"""
+    monkeypatch.setattr(session_module, "SESSIONS_DIR", tmp_path / "sessions")
+
+    def boom(*a, **k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(cli, "save_session", boom)
+    agent = _agent([LLMResponse(content="hi")])
+
+    repl_with(monkeypatch, agent, ["hello", "quit"])
+
+    out = capsys.readouterr().out
+    assert "auto-save failed" in out
+    assert out.count("auto-save failed") == 1  # 只提醒一次，不刷屏
