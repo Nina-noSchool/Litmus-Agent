@@ -1,0 +1,143 @@
+"""ADR-031 消融实验臂驱动：记忆注入 ON 臂 ×10 任务（对照 = T6.2 ON r1 账本）。
+
+复用 t62_eval 的机器（模型锁/夹具表/成本核算/断点续跑/预算闸门）；接线
+ADR-024 记忆：每单元前 card_for → memory_card 参数（MEMORY 保护区注入），
+scrutiny_for → 加严参数（v1 范围：mutation_runner 留空——触发留账，效果
+留档未测）。账本独立 `ablation-results.json`，不污染 T6.2 口径。
+
+前置：`python evals/materialize_memory.py` 先物化（零 token）。
+用法：`python evals/ablate_run.py [task_id 前缀 ...]`——需容器 + API key。
+"""
+
+import json
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import t62_eval as t62
+from t62_eval import CUR, MAX_REPAIR_ROUNDS, MODEL_LOCK, _real_cost, _regression_hash
+
+import litmus.governed_runner as gov
+from litmus.config import Config
+from litmus.governed_runner import GovernedRunner
+from litmus.llm import LLM
+from litmus.memory import MemoryStore
+from litmus.regression import load_tasks
+
+HERE = Path(__file__).resolve().parent
+LEDGER = HERE / "ablation-results.json"
+MEMORY_DIR = HERE / "memory"
+
+
+def _family_fp(task) -> str:
+    """口径②：与 materialize 同款家族指纹（repo_url 派生，同上游仓共享坑位）。"""
+    import hashlib
+
+    return hashlib.sha256(str(task.repo_url).encode("utf-8")).hexdigest()[:16]
+
+
+def _run_on_mem(task, fixture, image, llm, store, memory_card, scrutiny) -> dict:
+    """ON 臂 + 记忆接线：memory_card 进 MEMORY 保护区，scrutiny 进加严钩子。"""
+    gr = GovernedRunner(
+        task,
+        fixture,
+        image,
+        llm,
+        store,
+        max_repair_rounds=MAX_REPAIR_ROUNDS,
+        memory_card=memory_card or "",
+        scrutiny=scrutiny,
+        mutation_runner=None,  # 消融 v1 范围：触发留账，效果留档未测（ADR-031⑤）
+    )
+    gr.run(task.issue_text)
+    verdict = gr.last_verdict.outcome if gr.last_verdict else "no-verdict"
+    return {
+        "gate_verdict": verdict,
+        "repair_rounds": gr.repair_rounds,
+        "vm_patches": len(gr.patches),
+        "memory_card_chars": len(memory_card or ""),
+        "scrutiny_boost": bool(scrutiny),
+    }
+
+
+def main() -> int:
+    cfg = Config.from_env()
+    assert cfg.model == MODEL_LOCK, f"MODEL LOCK VIOLATED: {cfg.model!r}"
+    assert cfg.api_key, ".env missing litmus_API_KEY"
+
+    store = MemoryStore(MEMORY_DIR)
+    assert store.incidents(), "memory store empty — run `python evals/materialize_memory.py` first"
+
+    reg = _regression_hash()
+    llm = LLM(cfg.model, cfg.api_key, cfg.base_url)
+    tasks: dict[str, tuple] = {}
+    for t in load_tasks(HERE):
+        for tid, fx, img in t62.TASKS:
+            if t.task_id == tid:
+                tasks[tid] = (t, fx, img)
+
+    prev = json.loads(LEDGER.read_text(encoding="utf-8")) if LEDGER.exists() else {}
+    done_ids = {u["unit"] for u in prev.get("units", [])}
+    carried = float(prev.get("budget", {}).get("real_total", 0.0))
+    results = list(prev.get("units", []))
+    budget = {"real_total": carried}
+
+    units = [f"mem/{t.task_id}/r1" for t in load_tasks(HERE)]
+    only = [a for a in sys.argv[1:] if a != "-"]
+
+    for unit in units:
+        if only and not any(unit.startswith(p) for p in only):
+            continue
+        if unit in done_ids:
+            continue
+        tid = unit.split("/")[1]
+        if budget["real_total"] >= cfg.eval_budget_cap:
+            print(f"[budget] cap ¥{cfg.eval_budget_cap} reached — ablation stopped")
+            break
+
+        task, fixture, image = tasks[tid]
+        gov.restore_base(task, fixture, conftest_template=CUR / "tblib-base" / "tests" / "conftest.py")
+        store_dir = Path(tempfile.mkdtemp(prefix=f"litmus-ablate-{tid}-"))
+
+        memory_card = store.card_for(_family_fp(task), current_tree=reg)
+        scrutiny = store.scrutiny_for(_family_fp(task), reg)
+
+        before_pt, before_ct = llm.total_prompt_tokens, llm.total_completion_tokens
+        before_hit = llm.total_cache_hit_tokens
+        t0 = time.time()
+        error = None
+        try:
+            detail = _run_on_mem(task, fixture, image, llm, store_dir, memory_card, scrutiny)
+        except Exception as exc:  # noqa: BLE001 —— 失败的任务次也是评测数据
+            detail, error = {}, f"{type(exc).__name__}: {exc}"
+        wall = time.time() - t0
+        pt = llm.total_prompt_tokens - before_pt
+        ct = llm.total_completion_tokens - before_ct
+        hit = llm.total_cache_hit_tokens - before_hit
+        cost = _real_cost(hit, pt, ct)
+        budget["real_total"] += cost
+        entry = {
+            "unit": unit, "arm": "mem", "task_id": tid, "round": "r1",
+            "error": error, "wall_seconds": round(wall, 1),
+            "prompt_tokens": pt, "completion_tokens": ct, "cache_hit_tokens": hit,
+            "cost_yuan_real": round(cost, 4), "budget_real_total": round(budget["real_total"], 4),
+            "reg": reg,
+            **detail,
+        }
+        results.append(entry)
+        LEDGER.write_text(
+            json.dumps({"units": results, "budget": budget}, ensure_ascii=False, indent=1),
+            encoding="utf-8",
+        )
+        print(f"[run] {unit}: {json.dumps({k: v for k, v in entry.items() if k in ('gate_verdict', 'error', 'cost_yuan_real', 'memory_card_chars')}, ensure_ascii=False)}")
+
+    print(f"[done] units={len(results)}/10 budget=¥{budget['real_total']:.3f}")
+    print("[compare] 对照臂 = T6.2 ON r1（eval-results.json）——报告由 report 阶段生成")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
