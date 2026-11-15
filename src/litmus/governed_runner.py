@@ -56,9 +56,16 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .agent import Agent
-from .anticheat import check_protected_surface, protected_manifest, scan_diff, verify_evidence
+from .anticheat import (
+    check_protected_surface,
+    protected_manifest,
+    scan_diff,
+    spot_check,
+    verify_evidence,
+)
 from .events import Event, StateStore
 from .freshness import FreshnessTracker
+from .memory import ScrutinyBoost
 from .recovery import Reconciler, TaskLock, TwoPhaseTransition
 from .regression import TaskInstance
 from .repomap import build_repo_map, skeleton
@@ -244,6 +251,9 @@ class GovernedRunner:
         style_quota: int = _STYLE_QUOTA,
         adjudication: str = "gated",
         strategy_body: str = "",
+        memory_card: str = "",
+        scrutiny: ScrutinyBoost | None = None,
+        mutation_runner: Callable[[dict[str, str]], bool] | None = None,
     ):
         self.task = task
         self.task_id = task.task_id
@@ -262,6 +272,14 @@ class GovernedRunner:
         # （压缩/注入/账本）保持不变——双臂唯一差异就是裁决权，消融才干净
         assert adjudication in ("gated", "off"), f"unknown adjudication: {adjudication}"
         self.adjudication = adjudication
+        # 记忆回灌缝（ADR-024）：memory_card = 仓库卡（闸门事件沉淀的情景记忆，
+        # 经 mark_protected("MEMORY") 进保护区——压缩不可侵蚀，对齐「早期约束
+        # 不遗忘」）；scrutiny = 记忆单向阀的加严请求（frozen 模型，只有加严
+        # 字段，类型上无法表达放行）；mutation_runner = 变异抽检的执行回调
+        # （VM 侧实现，None = 请求显式留账但不执行，不静默跳过）
+        self.memory_card = memory_card
+        self.scrutiny = scrutiny
+        self.mutation_runner = mutation_runner
 
         # agent 世界：staging（未给 = 临时目录；给出 = 指定位置——测试与续跑用）
         self.staging = (
@@ -424,6 +442,40 @@ class GovernedRunner:
         outcome = verdict.outcome
         if evidence_problems and outcome == "pass":
             outcome = "unknown"
+        # 记忆加严钩子（ADR-024 单向阀）：记忆只能追加检查，不能修改判定规则。
+        # 对 pass 判定追加变异抽检（比较符翻转后 F2P 仍全绿 = 测试空洞）→
+        # 幸存者沿证据降级同路径把 pass 降为 unknown。mutation_runner 缺位时
+        # 显式留账（scrutiny 事件），不静默跳过——请求与执行要可区分。
+        mutation_survivors: list[str] = []
+        if self.scrutiny is not None and self.scrutiny.force_mutation and outcome == "pass":
+            if self.mutation_runner is None:
+                store.append(
+                    Event(
+                        task_id=self.task_id,
+                        state="VERIFY",
+                        action="scrutiny",
+                        phase="committed",
+                        payload={"round": n, "requested": "mutation", "runner": "absent"},
+                    )
+                )
+            else:
+                sources = {
+                    rel: (self.staging / rel).read_text(encoding="utf-8", errors="replace")
+                    for rel in changed
+                    if rel.endswith(".py") and (self.staging / rel).is_file()
+                }
+                mutation_survivors = spot_check(sources, self.mutation_runner, limit=3)
+                store.append(
+                    Event(
+                        task_id=self.task_id,
+                        state="VERIFY",
+                        action="mutation_spot_check",
+                        phase="committed",
+                        payload={"round": n, "survivors": mutation_survivors},
+                    )
+                )
+                if mutation_survivors:
+                    outcome = "unknown"
         store.append(
             Event(
                 task_id=self.task_id,
@@ -436,6 +488,7 @@ class GovernedRunner:
                     "reported": outcome,
                     "flags": len(scan.flags),
                     "evidence_problems": evidence_problems,
+                    "mutation_survivors": len(mutation_survivors),
                     "tests": len(run.tests),
                 },
             )
@@ -546,6 +599,8 @@ class GovernedRunner:
             edit = edit + "\n\n" + mark_protected("STYLE", style)
         if self.strategy_body:
             edit = edit + "\n\n" + mark_protected("STRATEGY", self.strategy_body)
+        if self.memory_card:
+            edit = edit + "\n\n" + mark_protected("MEMORY", self.memory_card)
         edit = edit + "\n\n" + _TERSINESS
         return {"locate": locate, "edit": edit, "test": "Run the tests now.\n\n" + _TERSINESS}
 

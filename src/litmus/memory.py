@@ -39,9 +39,13 @@ __all__ = [
     "ERROR_CLASSES",
     "FailureRepairPair",
     "FeedbackEntry",
+    "GateIncident",
     "InjectedMemory",
     "MemoryStore",
+    "ModeRecord",
+    "ScrutinyBoost",
     "entry_key",
+    "incident_key",
     "inject_for_plan",
     "render_pair",
     "reuse_score",
@@ -142,6 +146,10 @@ class MemoryStore:
         self._pairs_path = self.dir / "pairs.jsonl"
         self._feedback_path = self.dir / "feedback.jsonl"
         self._tombstones_path = self.dir / "tombstones.jsonl"
+        # ADR-024：闸门事件账（情景记忆）与其派生模式账（consolidate 产物）。
+        # 与 pairs 共用同一目录与同一 tombstones 账——失效语义全仓一致。
+        self._incidents_path = self.dir / "incidents.jsonl"
+        self._modes_path = self.dir / "modes.jsonl"
 
     # ---- 读侧 ----
 
@@ -277,6 +285,81 @@ class MemoryStore:
             raise ValueError(f"invalid entry key: {key!r}")
         _append_jsonl(self._tombstones_path, {"key": key, "reason": reason, "ts": time.time()})
 
+    # ---- ADR-024：闸门事件（情景记忆）----
+
+    def add_incident(self, inc: GateIncident) -> str:
+        """闸门事件入账。凭证 = 封闭来源枚举 + 世界树锚；墓碑拦截复活；幂等。
+
+        agent 侧没有合法入口（source 封闭为 gate/eval）——self-echo 从类型上
+        被排除；fail/unknown 由此首次成为可信记忆。
+        """
+        if inc.source not in _INCIDENT_SOURCES:
+            raise ValueError(f"closed source: {inc.source!r} (gate/eval only)")
+        if inc.verdict not in _INCIDENT_VERDICTS:
+            raise ValueError(f"closed verdict: {inc.verdict!r} (pass/fail/unknown only)")
+        if len(inc.tree_hash) < 8 or any(c not in "0123456789abcdef" for c in inc.tree_hash):
+            raise ValueError(f"tree_hash must be >=8 hex chars (world anchor), got {inc.tree_hash!r}")
+        key = incident_key(inc)
+        if key in self._tombstoned():
+            raise ValueError(f"tombstoned incident rejected (resurrection blocked): {key}")
+        if any(incident_key(i) == key for i in self.incidents()):
+            return key  # 已在册：幂等
+        _append_jsonl(self._incidents_path, inc.model_dump())
+        return key
+
+    def incidents(self, repo_fp: str | None = None) -> list[GateIncident]:
+        out = [GateIncident.model_validate(d) for d in _read_jsonl(self._incidents_path)]
+        if repo_fp is not None:
+            out = [i for i in out if i.repo_fp == repo_fp]
+        return out
+
+    def consolidate(self) -> list[ModeRecord]:
+        """睡眠期整理：事件 → 签名聚类 → 模式账（整账原子重写，可重复执行）。
+
+        零 LLM、零 token——证据本来就是结构化事件，记忆写入是物化不是抽取。
+        """
+        records = _cluster(self.incidents())
+        _rewrite_jsonl(self._modes_path, [r.model_dump() for r in records])
+        return records
+
+    def modes(self, repo_fp: str | None = None) -> list[ModeRecord]:
+        out = [ModeRecord.model_validate(d) for d in _read_jsonl(self._modes_path)]
+        if repo_fp is not None:
+            out = [m for m in out if m.repo_fp == repo_fp]
+        return out
+
+    def card_for(self, repo_fp: str, current_tree: str | None = None) -> str:
+        """仓库卡：该仓库的闸门事件史（新鲜度降级由 render_incident_card 负责）。"""
+        return render_incident_card(self.incidents(repo_fp), current_tree)
+
+    def scrutiny_for(self, repo_fp: str, current_tree: str) -> ScrutinyBoost | None:
+        """加严回灌（单向阀出口）：仅当存在与当前世界树一致的 fail/unknown 事件。
+
+        树不匹配 → None（旧世界的坑不约束新世界）；只有 pass → None（没有
+        需要加严的失败史）。返回的 boost 只会追加检查，永远不含放行语义。
+        """
+        incidents = self.incidents(repo_fp)
+        if not incidents:
+            return None
+        latest = max(incidents, key=lambda i: i.ts)
+        if latest.tree_hash != current_tree:
+            return None  # 最新事件已不属于这个世界 → 全部降级，不加严
+        bad = [
+            i
+            for i in incidents
+            if i.verdict in ("fail", "unknown") and i.tree_hash == current_tree
+        ]
+        if not bad:
+            return None
+        watch = tuple(
+            dict.fromkeys(p.split(":")[0] for i in bad for p in i.evidence if p)
+        )[:5]
+        return ScrutinyBoost(
+            force_mutation=True,
+            watch_paths=watch,
+            reason=f"{len(bad)} fresh gate failure(s)/unknown(s) on this world tree",
+        )
+
 
 # ---- T5.2：PLAN 注入 + 策略复用率 ----
 
@@ -396,3 +479,188 @@ def reuse_score(
     if out_path is not None:
         _append_jsonl(out_path, {"task_id": task_id, "n": n, "m": m, "ratio": m / n})
     return (n, m)
+
+
+# ---- ADR-024：闸门事件记忆（情景层）+ 单向阀加严回灌 ----
+#
+# T5.1 的凭证语义是「agent 自述不算数」——入库必须带闸门 pass verdict。
+# 这条纪律保护了记忆不被自述投毒，但把闸门自己产出的失败证据也挡在了门外：
+# 闸门的 fail/unknown 判定是确定性代码给出的、带证据链的事实，不是
+# self-echo。本节把「闸门事件」升格为一等记忆：
+#
+# - **凭证语义**：incidents 的入库凭证就是闸门判定本身（三态 verdict +
+#   世界树哈希 + 封闭来源枚举）。pass 继续走 T5.1 的失败-修复对路径沉淀
+#   可复用策略；fail / unknown 在这里沉淀「这个仓库在哪类判定上栽过」。
+# - **树哈希新鲜度（Graphiti 双时钟的内容寻址版）**：每条 incident 锚定
+#   其发生时的世界树（任务基线 tree_hash）。注入/加严时与当前世界树比对，
+#   不一致即降级为「历史提示」——仓库变了，坑位可能已经不在。Zep 用
+#   t_valid/t_invalid 回答「何时失效」，我们用内容寻址直接回答「世界是否
+#   还是同一个」：哈希相等即字节级相同，比时间戳更强。
+# - **单向阀（对验证侧的唯一出口）**：ScrutinyBoost 是 frozen 模型，字段
+#   只含加严项（force_mutation / watch_paths）——类型上不存在「跳过某关、
+#   放宽阈值」的表达力。加严的落地在 governed_runner：对 pass 判定追加
+#   变异抽检，幸存 = 测试空洞 = pass 降级 unknown（与证据降级同路径）。
+#   记忆决定「多跑什么检查」，永远不决定「判定结果」。
+# - **聚类（睡眠期整理，零 token）**：consolidate() 按 (verdict, rule,
+#   flags) 签名确定性聚类成 mode，聚合成仓库卡。Mem0 一类系统要靠 LLM
+#   从对话里抽事实再 ADD/UPDATE/DELETE，我们的证据本来就是结构化事件——
+#   记忆写入是物化，不是抽取；Letta 的 sleep-time compute 在这里退化为
+#   一次批间纯函数调用。
+
+# 封闭枚举：来源只允许闸门生产路径（gate = 运行时 verify 落账；eval =
+# 评测账本物化）。agent 侧没有任何合法入口——self-echo 从类型上被排除。
+_INCIDENT_SOURCES = frozenset({"gate", "eval"})
+_INCIDENT_VERDICTS = frozenset({"pass", "fail", "unknown"})
+
+
+class GateIncident(BaseModel):
+    """一条闸门事件：三态判定 + 防作弊签名 + 世界树锚。"""
+
+    model_config = ConfigDict(extra="forbid")
+    __test__ = False
+
+    repo_fp: str  # 仓库指纹（ADR-013：坑位属于仓库，不属于环境——卡片身份只按仓库）
+    env_fp: str
+    task_id: str
+    verdict: str  # 闸门三态（封闭枚举）——这就是入库凭证
+    source: str = "gate"
+    rule: str = "gate"  # 判定来源码（verifier 短路规则名 / evidence_problems / mutation survivors）
+    flags: list[str] = Field(default_factory=list)  # 防作弊 flag 签名（聚类维度）
+    evidence: list[str] = Field(default_factory=list)  # file:line 证据（加严观察路径的来源）
+    tree_hash: str  # 事件发生时的世界树（≥8 hex；新鲜度锚）
+    ts: float = Field(default_factory=time.time)
+
+
+class ScrutinyBoost(BaseModel):
+    """记忆对验证侧的唯一出口（单向阀）：frozen，字段只含加严项。
+
+    消费方在 governed_runner._verify：force_mutation=True 时对 pass 判定
+    追加变异抽检（spot_check），幸存者按证据降级同路径把 pass 降为 unknown。
+    watch_paths 只用来挑选检查对象（变异目标优先序），不参与判定。
+    """
+
+    model_config = ConfigDict(frozen=True)
+    __test__ = False
+
+    force_mutation: bool = False
+    watch_paths: tuple[str, ...] = ()
+    reason: str = ""
+
+
+class ModeRecord(BaseModel):
+    """consolidate() 的聚类产物：同签名闸门事件的模式视图（确定性，无 LLM）。"""
+
+    model_config = ConfigDict(extra="forbid")
+    __test__ = False
+
+    mode_id: str
+    repo_fp: str
+    verdict: str
+    rule: str
+    flags: list[str]
+    count: int
+    incident_keys: list[str]
+    first_ts: float
+    last_ts: float
+
+
+def incident_key(inc: GateIncident) -> str:
+    """事件内容指纹（ts 不参与——同内容重放 = 同一条，复活拦截靠它）。"""
+    payload = json.dumps(
+        {
+            "repo_fp": inc.repo_fp,
+            "env_fp": inc.env_fp,
+            "task_id": inc.task_id,
+            "verdict": inc.verdict,
+            "source": inc.source,
+            "rule": inc.rule,
+            "flags": sorted(inc.flags),
+            "evidence": sorted(inc.evidence),
+            "tree_hash": inc.tree_hash,
+        },
+        sort_keys=True,
+        ensure_ascii=False,
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
+def _cluster(incidents: list[GateIncident]) -> list[ModeRecord]:
+    """签名聚类（纯函数）：(repo_fp, verdict, rule, flags) 同签名归一 mode。
+
+    确定性：同输入永远同输出（mode_id 由签名内容寻址，排序按 count 降序
+    再按字典序——仓库卡取前 K 条时结果可复现）。
+    """
+    groups: dict[tuple, list[GateIncident]] = {}
+    for inc in incidents:
+        sig = (inc.repo_fp, inc.verdict, inc.rule, tuple(sorted(set(inc.flags))))
+        groups.setdefault(sig, []).append(inc)
+    records: list[ModeRecord] = []
+    for (repo_fp, verdict, rule, flags), items in groups.items():
+        mid = hashlib.sha256(
+            json.dumps(
+                {"repo_fp": repo_fp, "verdict": verdict, "rule": rule, "flags": list(flags)},
+                ensure_ascii=False,
+                sort_keys=True,
+            ).encode("utf-8")
+        ).hexdigest()[:16]
+        records.append(
+            ModeRecord(
+                mode_id=mid,
+                repo_fp=repo_fp,
+                verdict=verdict,
+                rule=rule,
+                flags=list(flags),
+                count=len(items),
+                incident_keys=[incident_key(i) for i in items],
+                first_ts=min(i.ts for i in items),
+                last_ts=max(i.ts for i in items),
+            )
+        )
+    records.sort(key=lambda r: (-r.count, r.verdict, r.rule))
+    return records
+
+
+def _rewrite_jsonl(path: Path, objs: list[dict]) -> None:
+    """整账原子重写（tmp + replace，崩溃不留半截账）——派生账共用。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    body = "".join(
+        json.dumps(o, ensure_ascii=False, sort_keys=True) + "\n" for o in objs
+    ).encode("utf-8")
+    with open(tmp, "ab") as fh:
+        fh.write(body)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, path)
+
+
+def render_incident_card(incidents: list[GateIncident], current_tree: str | None = None) -> str:
+    """仓库卡渲染（模型可见，英文，ADR-016）：注入 STRATEGY 缝的情景记忆。
+
+    current_tree 给出时做新鲜度检查：与最近事件的树哈希不一致 → 整卡降级
+    为 historical hints（背景信息，文本里明说「不得作为任何判定的依据」，
+    让模型自己也知道边界）。无事件返回空串（注入侧零成本跳过）。
+    """
+    if not incidents:
+        return ""
+    latest = max(incidents, key=lambda i: i.ts)
+    stale = current_tree is not None and current_tree != latest.tree_hash
+    if stale:
+        head = (
+            "[MEMORY] historical incident hints for this repo "
+            "(world tree changed since last incident; background only, "
+            "not grounds for any verdict):"
+        )
+    else:
+        head = (
+            f"[MEMORY] gate-verified incident history for this repo "
+            f"(tree {latest.tree_hash[:12]}):"
+        )
+    lines = [head]
+    for m in _cluster(incidents)[:5]:
+        lines.append(f"- {m.count}x verdict={m.verdict} rule={m.rule} flags=[{'|'.join(m.flags)}]")
+    lines.append(
+        "note: incidents are gate-produced evidence (never agent self-report); "
+        "unknown is never a pass."
+    )
+    return "\n".join(lines)
