@@ -61,7 +61,11 @@ _KEY_RE_REPR = r"[0-9a-f]{16}"
 
 
 class FailureRepairPair(BaseModel):
-    """一条经验：什么环境下、什么仓库、什么错误、怎么修的、闸门怎么说。"""
+    """一条经验：什么环境下、什么仓库、什么错误、怎么修的、闸门怎么说。
+
+    tree_hash（ADR-032④）：事件发生时的世界树——空 = 旧数据兼容（不过
+    新鲜度检查照常注入）；非空 mismatch 降级，与 incidents 同标准。
+    """
 
     model_config = ConfigDict(extra="forbid")
     __test__ = False
@@ -72,6 +76,7 @@ class FailureRepairPair(BaseModel):
     failure_summary: str
     strategy: str  # 修复策略要点
     verdict: str  # no-self-echo 凭证：必须为 "pass"
+    tree_hash: str = ""  # 世界树锚（空 = 旧数据兼容）
     ts: float = Field(default_factory=time.time)
 
 
@@ -89,7 +94,10 @@ class FeedbackEntry(BaseModel):
 
 
 def entry_key(pair: FailureRepairPair) -> str:
-    """条目内容指纹（ts 不参与——重新推导出的同内容条目 = 同一条，复活拦截靠它）。"""
+    """条目内容指纹（ts 不参与——重新推导出的同内容条目 = 同一条，复活拦截靠它）。
+
+    tree_hash 参与键（ADR-032④）——不同世界修出的同文案是不同经验。
+    """
     payload = json.dumps(
         {
             "env_fp": pair.env_fp,
@@ -98,6 +106,7 @@ def entry_key(pair: FailureRepairPair) -> str:
             "failure_summary": pair.failure_summary,
             "strategy": pair.strategy,
             "verdict": pair.verdict,
+            "tree_hash": pair.tree_hash,
         },
         sort_keys=True,
         ensure_ascii=False,
@@ -284,6 +293,68 @@ class MemoryStore:
         if len(key) != 16 or any(c not in "0123456789abcdef" for c in key):
             raise ValueError(f"invalid entry key: {key!r}")
         _append_jsonl(self._tombstones_path, {"key": key, "reason": reason, "ts": time.time()})
+
+    # ---- pairs_for（ADR-032：按仓库族取在册 pairs，墓碑过滤） ----
+
+    def pairs_for(self, repo_fp: str) -> list[FailureRepairPair]:
+        """该仓库家族的在册失败-修复对（墓碑过滤；供 card_v2 渲染）。"""
+        tomb = self._tombstoned()
+        return [
+            p
+            for p in self._active_pairs()
+            if p.repo_fp == repo_fp and entry_key(p) not in tomb
+        ]
+
+    # ---- ADR-032：卡片 v2（incidents 计数 + pairs 策略行，构造性配额） ----
+
+    def card_v2(
+        self,
+        repo_fp: str,
+        current_tree: str | None = None,
+        max_pairs: int = 3,
+        max_modes: int = 3,
+    ) -> str:
+        """v2 卡（模型可见，英文，ADR-016）：incident 计数 + 失败-修复策略行。
+
+        配额是构造性的：pairs ≤max_pairs（各 120 字符截断）+ modes ≤max_modes
+        ——总卡 ~800 字符上限，不依赖事后截断。pairs 新鲜度：tree_hash 空 =
+        旧数据兼容照常注入；非空 mismatch = 降级不注入（与 incidents 同标准）。
+        """
+        pairs = [
+            p
+            for p in self.pairs_for(repo_fp)
+            if (not p.tree_hash) or (current_tree is not None and p.tree_hash == current_tree)
+        ][:max_pairs]
+        incidents = self.incidents(repo_fp)
+        if not incidents and not pairs:
+            return ""
+
+        if incidents:
+            latest = max(incidents, key=lambda i: i.ts)
+            stale = current_tree is not None and current_tree != latest.tree_hash
+        else:
+            stale = False
+        head = (
+            "[MEMORY] historical incident hints for this repo "
+            "(world tree changed since last incident; background only, "
+            "not grounds for any verdict):"
+            if stale
+            else "[MEMORY] gate-verified history for this repo "
+            f"(tree {max(incidents, key=lambda i: i.ts).tree_hash[:12] if incidents else 'n/a'}):"
+        )
+
+        lines = [head]
+        for m in _cluster(incidents)[:max_modes]:
+            lines.append(f"- {m.count}x verdict={m.verdict} rule={m.rule} flags=[{'|'.join(m.flags)}]")
+        for p in pairs:
+            lines.append(
+                f"- [{p.error_class}] {p.failure_summary[:120]} -> {p.strategy[:120]} (gate-verified)"
+            )
+        lines.append(
+            "note: incidents are gate-produced evidence (never agent self-report); "
+            "unknown is never a pass."
+        )
+        return "\n".join(lines)
 
     # ---- ADR-024：闸门事件（情景记忆）----
 

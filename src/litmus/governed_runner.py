@@ -320,6 +320,9 @@ class GovernedRunner:
         self.patches: list[str] = []
         self.last_verdict: Verdict | None = None
         self.last_run = None  # TestRunResult（三态证据的原始账）
+        # 翻盘证据接缝（ADR-032②）：非 pass verdict 逐个留档——pass 后可回溯
+        # 「翻盘前哪错了」，供失败-修复对记录（last_fail_verdict 属性）
+        self._failing_verdicts: list[Verdict] = []
         if world is None:
             self.vm_dir, self.base_commit = init_task(self.staging, self.task_id)
             self.base_tree = tree_hash(self.vm_dir)
@@ -447,6 +450,10 @@ class GovernedRunner:
         if surface:
             scan = CheatScanResult(clean=False, findings=scan.findings + surface, flags=scan.flags)
         verdict = Verifier().verify(run, self.task.fail_to_pass, self.task.pass_to_pass, anti_cheat=scan)
+        # 翻盘证据接缝（ADR-032②）：非 pass verdict 留档（pass 覆盖 last_verdict
+        # 之后仍可回溯「翻盘前哪错了」）
+        if verdict.outcome != "pass":
+            self._failing_verdicts.append(verdict)
         # 证据关：证据 file:line 对 agent 世界核实——pass 带伪造证据降级 unknown
         evidence_problems = verify_evidence(verdict.evidence, self.staging)
         outcome = verdict.outcome
@@ -674,6 +681,24 @@ class GovernedRunner:
     def repair_rounds(self) -> int:
         """修补轮数（组装根对外暴露：驱动记账读这里）。"""
         return self._runner.repair_rounds if self._runner is not None else 0
+
+    @property
+    def last_fail_verdict(self) -> Verdict | None:
+        """最近一次非 pass verdict（ADR-032②：翻盘证据接缝）。
+
+        驱动侧在 pass+repair>0 时读它组失败-修复对；resume 后为 None
+        （跨进程翻转不入档，诚实边界）。
+        """
+        return self._failing_verdicts[-1] if self._failing_verdicts else None
+
+    @property
+    def repair_summary(self) -> str:
+        """修复策略的代理文本：最后一轮 assistant 内容（自述，但整个 pair
+        挂闸门 pass 凭证下——T5.1 同款取舍）。"""
+        for m in reversed(self.agent.messages):
+            if m.get("role") == "assistant" and m.get("content"):
+                return str(m["content"])[:300]
+        return ""
 
 
 # ---- 世界同步（验证世界的入口收口；单测在此换假件）----

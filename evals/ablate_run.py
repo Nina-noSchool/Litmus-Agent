@@ -24,7 +24,7 @@ import litmus.governed_runner as gov
 from litmus.config import Config
 from litmus.governed_runner import GovernedRunner
 from litmus.llm import LLM
-from litmus.memory import MemoryStore
+from litmus.memory import FailureRepairPair, MemoryStore
 from litmus.regression import load_tasks
 
 HERE = Path(__file__).resolve().parent
@@ -39,8 +39,11 @@ def _family_fp(task) -> str:
     return hashlib.sha256(str(task.repo_url).encode("utf-8")).hexdigest()[:16]
 
 
-def _run_on_mem(task, fixture, image, llm, store, memory_card, scrutiny) -> dict:
-    """ON 臂 + 记忆接线：memory_card 进 MEMORY 保护区，scrutiny 进加严钩子。"""
+def _run_on_mem(task, fixture, image, llm, store, memory_card, scrutiny):
+    """ON 臂 + 记忆接线：memory_card 进 MEMORY 保护区，scrutiny 进加严钩子。
+
+    返回 (detail dict, gr)——gr 供驱动侧 pair 记录（ADR-032③）。
+    """
     gr = GovernedRunner(
         task,
         fixture,
@@ -54,13 +57,45 @@ def _run_on_mem(task, fixture, image, llm, store, memory_card, scrutiny) -> dict
     )
     gr.run(task.issue_text)
     verdict = gr.last_verdict.outcome if gr.last_verdict else "no-verdict"
-    return {
+    detail = {
         "gate_verdict": verdict,
         "repair_rounds": gr.repair_rounds,
         "vm_patches": len(gr.patches),
         "memory_card_chars": len(memory_card or ""),
         "scrutiny_boost": bool(scrutiny),
     }
+    return detail, gr
+
+
+def _record_repair_pair(store, task, gr, reg: str, family_fp: str) -> str | None:
+    """ADR-032③：修补翻盘（pass + repair>0 + 有翻盘前证据）→ 失败-修复对入库。
+
+    error_class 写死：fail 后翻盘 = edit_error；unknown 后恢复 =
+    verification_env_error。策略文本自述但挂闸门 pass 凭证（T5.1 同款取舍）。
+    resume 后翻盘证据为空 → 返回 None（跨进程翻转不入档，诚实边界）。
+    """
+    if gr.last_verdict is None or gr.last_verdict.outcome != "pass":
+        return None
+    if gr.repair_rounds <= 0 or gr.last_fail_verdict is None:
+        return None
+    fail = gr.last_fail_verdict
+    fail_tests = [t for t in fail.tests if t.outcome == "fail"]
+    if fail_tests:
+        t = fail_tests[0]
+        failure_summary = f"{t.name}: {(t.message or '')[:120]}"
+    else:
+        failure_summary = f"F2P not flipped (flags: {len(fail.anti_cheat.flags)})"
+    error_class = "verification_env_error" if fail.outcome == "unknown" else "edit_error"
+    pair = FailureRepairPair(
+        env_fp=f"eval-{reg}",
+        repo_fp=family_fp,
+        error_class=error_class,
+        failure_summary=failure_summary,
+        strategy=gr.repair_summary[:300],
+        verdict="pass",
+        tree_hash=reg,  # 口径①：回归集指纹作世界锚（与 incidents 同款退化）
+    )
+    return store.add(pair)
 
 
 def main() -> int:
@@ -102,18 +137,27 @@ def main() -> int:
         gov.restore_base(task, fixture, conftest_template=CUR / "tblib-base" / "tests" / "conftest.py")
         store_dir = Path(tempfile.mkdtemp(prefix=f"litmus-ablate-{tid}-"))
 
-        memory_card = store.card_for(_family_fp(task), current_tree=reg)
+        memory_card = store.card_v2(_family_fp(task), current_tree=reg)
         scrutiny = store.scrutiny_for(_family_fp(task), reg)
 
         before_pt, before_ct = llm.total_prompt_tokens, llm.total_completion_tokens
         before_hit = llm.total_cache_hit_tokens
         t0 = time.time()
         error = None
+        gr = None
         try:
-            detail = _run_on_mem(task, fixture, image, llm, store_dir, memory_card, scrutiny)
+            detail, gr = _run_on_mem(task, fixture, image, llm, store_dir, memory_card, scrutiny)
         except Exception as exc:  # noqa: BLE001 —— 失败的任务次也是评测数据
             detail, error = {}, f"{type(exc).__name__}: {exc}"
         wall = time.time() - t0
+        # pair 记录（ADR-032③）：修补翻盘（pass + repair>0 + 翻盘前证据在位）
+        # → 失败-修复对入库——v2 的经验从采集运行累积（T6.2 历史不可回填）
+        pair_key = None
+        if gr is not None:
+            try:
+                pair_key = _record_repair_pair(store, task, gr, reg, _family_fp(task))
+            except Exception as exc:  # noqa: BLE001
+                print(f"[pair] recording failed: {exc}")
         pt = llm.total_prompt_tokens - before_pt
         ct = llm.total_completion_tokens - before_ct
         hit = llm.total_cache_hit_tokens - before_hit
@@ -125,6 +169,7 @@ def main() -> int:
             "prompt_tokens": pt, "completion_tokens": ct, "cache_hit_tokens": hit,
             "cost_yuan_real": round(cost, 4), "budget_real_total": round(budget["real_total"], 4),
             "reg": reg,
+            "pair_recorded": bool(pair_key),
             **detail,
         }
         results.append(entry)
