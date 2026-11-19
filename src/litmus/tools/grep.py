@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import ClassVar
 
 from .base import Tool
+from .gitignore import ignored as gitignore_ignored
 
 # 跳过这些目录，避免噪声
 _SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", ".tox", "dist", "build"}
@@ -76,7 +77,7 @@ class GrepTool(Tool):
             return f"No matches found in scanned files.\n{scan_limit_msg}"
         return "No matches found."
 
-    # _walk: 遍历目录树，跳过垃圾目录，最多收集 5000 个文件
+    # _walk: 遍历目录树，跳过垃圾目录与 .gitignore 命中（N5），最多 5000 个文件
     @staticmethod
     def _walk(root: Path, include: str | None) -> tuple[list[Path], bool]:
         """遍历目录树，跳过垃圾目录。"""
@@ -86,6 +87,8 @@ class GrepTool(Tool):
             # 只跳过搜索根**内部**的垃圾目录——若直接匹配 item.parts，
             # 会连祖先目录叫 build 的情况一起跳过，把整棵树都藏掉
             if any(part in _SKIP_DIRS for part in item.relative_to(root).parts):
+                continue
+            if gitignore_ignored(item, root):  # N5：.gitignore 命中的文件/目录整枝跳过
                 continue
             if item.is_file():
                 results.append(item)

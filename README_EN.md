@@ -1,12 +1,12 @@
 <div align="center">
 
-![tests](https://img.shields.io/badge/tests-544%20passed-brightgreen)
+![tests](https://img.shields.io/badge/tests-564%20passed-brightgreen)
 ![python](https://img.shields.io/badge/python-3.12-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
-![engine](https://img.shields.io/badge/engine-1920_LoC-informational)
+![engine](https://img.shields.io/badge/engine-1985_LoC-informational)
 ![governance](https://img.shields.io/badge/governance-~3200_LoC-red)
 
-**engine-1920_LoC** · 47 files · 9,627 physical lines · 7,454 net
+**engine-1985_LoC** · 49 files · 9,955 physical lines · 7,726 net
 
 [简体中文](./README.md) | **English**
 
@@ -179,11 +179,11 @@ src/litmus/
 ├── transactions.py     # Transactional rollback (worktree + tree hash)
 ├── regression.py       # Regression task definition & dual-list collection
 ├── strategy.py         # Strategy artifacts & double gates
-└── ...                 # 47 files total (incl. tools/web.py, tools/gh.py, guards.py)
+└── ...                 # 49 files total (incl. tools/web.py, tools/gh.py, guards.py, mcp_server.py)
 ```
 
 <details>
-<summary>All 47 modules</summary>
+<summary>All 49 modules</summary>
 
 | Module | Responsibility |
 |---|---|

@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import ClassVar
 
 from .base import Tool
+from .gitignore import ignored as gitignore_ignored
 
 
 class GlobTool(Tool):
@@ -37,6 +38,8 @@ class GlobTool(Tool):
                 return f"Error: {path} is not a directory"
 
             hits = list(base.glob(pattern))
+            # N5（ADR-033）：.gitignore 感知——忽略规则命中的结果隐藏
+            hits = [h for h in hits if not gitignore_ignored(h, base)]
             # 按修改时间排序，最新在前
             hits.sort(key=lambda p: p.stat().st_mtime if p.exists() else 0, reverse=True)
 

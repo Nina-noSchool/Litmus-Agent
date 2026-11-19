@@ -88,6 +88,17 @@ def pending() -> int:
     return len(_stack)
 
 
+# original: 返回某路径最近一次记录的变更前内容（N6 /diff 用；从未记录返回 None）
+def original(path_str: str) -> bytes | None:
+    """最近一次记录的前像；路径不在栈中返回 None（按新建文件处理）。"""
+    _ensure_loaded()
+    prior = None
+    for p_str, p_prior in _stack:
+        if p_str == path_str:
+            prior = p_prior  # 取最后一次记录的变更前状态
+    return prior
+
+
 # clear: 清空撤销栈并删除检查点文件
 def clear() -> None:
     global _loaded

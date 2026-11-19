@@ -1,12 +1,12 @@
 <div align="center">
 
-![tests](https://img.shields.io/badge/tests-544%20passed-brightgreen)
+![tests](https://img.shields.io/badge/tests-564%20passed-brightgreen)
 ![python](https://img.shields.io/badge/python-3.12-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
-![engine](https://img.shields.io/badge/engine-1920_LoC-informational)
+![engine](https://img.shields.io/badge/engine-1985_LoC-informational)
 ![governance](https://img.shields.io/badge/governance-~3200_LoC-red)
 
-**engine-1920_LoC** · 47 files · 9,627 physical lines · 7,454 net
+**engine-1985_LoC** · 49 files · 9,955 physical lines · 7,726 net
 
 [简体中文](./README.md) | [English](./README_EN.md)
 
@@ -181,11 +181,11 @@ src/litmus/
 ├── transactions.py     # 事务级回滚（worktree + 树哈希）
 ├── regression.py       # 回归任务定义与双清单采集
 ├── strategy.py         # 策略制品与双闸门
-└── ...                 # 共 47 文件（含 tools/web.py、tools/gh.py、guards.py）
+└── ...                 # 共 49 文件（含 tools/web.py、tools/gh.py、tools/gitignore.py、guards.py、mcp_server.py）
 ```
 
 <details>
-<summary>全部 47 模块</summary>
+<summary>全部 49 模块</summary>
 
 | 模块 | 职责 |
 |---|---|

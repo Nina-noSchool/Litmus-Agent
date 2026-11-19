@@ -27,6 +27,7 @@ def _load_dotenv():
 @dataclass
 class Config:
     model: str = "gpt-5.5"
+    model_lite: str = ""  # N3：--lite 会话的便宜档模型（未设回退 model——手动分层，自动路由属 v2.5）
     api_key: str = ""
     base_url: str | None = None
     max_tokens: int = 4096
@@ -52,6 +53,7 @@ class Config:
         )
         return cls(
             model=os.getenv("litmus_MODEL", "gpt-5.5"),
+            model_lite=os.getenv("litmus_MODEL_LITE", ""),
             api_key=api_key,
             base_url=os.getenv("OPENAI_BASE_URL") or os.getenv("litmus_BASE_URL"),
             max_tokens=int(os.getenv("litmus_MAX_TOKENS", "4096")),

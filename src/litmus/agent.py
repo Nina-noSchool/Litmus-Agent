@@ -34,6 +34,7 @@ class Agent:
         max_rounds: int = 50,
         permission=None,
         hooks=None,
+        system_extra: str = "",
     ):
         self.llm = llm
         self.tools = tools if tools is not None else ALL_TOOLS
@@ -44,6 +45,9 @@ class Agent:
         self.context = ContextManager(max_tokens=max_context_tokens)
         self.max_rounds = max_rounds
         self._system = system_prompt(self.tools)
+        # N4（ADR-033）：用户追加的常驻指令段——每轮随 system 重注入
+        if system_extra:
+            self._system += "\n\n# User instructions\n" + system_extra
         self.plan_mode = False  # 由 /plan 切换；开启期间拒绝一切变更类工具
 
         # 接上子代理能力

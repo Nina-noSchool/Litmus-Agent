@@ -1,9 +1,12 @@
 """交互式 REPL——面向用户的终端界面。"""
 
 import argparse
+import difflib
 import os
+import re
 import subprocess
 import sys
+from pathlib import Path
 
 from prompt_toolkit import prompt as pt_prompt
 from prompt_toolkit.history import FileHistory
@@ -15,6 +18,7 @@ from rich.panel import Panel
 from . import __version__
 from .agent import Agent
 from .config import Config
+from .guards import is_credential_path
 from .hooks import load_hooks
 from .llm import LLM, LiteLLM
 from .mcp import load_mcp_tools
@@ -24,6 +28,11 @@ from .tools import ALL_TOOLS
 
 console = Console()
 err_console = Console(stderr=True)
+
+# N8（ADR-033）：@-file 引用——@token 展开为文件内容块。
+# 用户主动引用自己指的文件：信任级高于网页，但仍限量（≤5 个、各 ≤2000 字符）；
+# 凭证路径守卫（ADR-030③）同样适用——@.env 一样被拒。
+_AT_RE = re.compile(r"(?<![\w@])@([A-Za-z0-9_./\\-]+)")
 
 # 启动画面字标（静态常量，避免引入 pyfiglet 依赖；48 列宽，ANSI Shadow 风格）
 _LOGO = (
@@ -43,6 +52,10 @@ def _parse_args():
         description="Minimal AI coding agent. Works with any OpenAI-compatible LLM.",
     )
     p.add_argument("-m", "--model", help="Model name (default: $litmus_MODEL or gpt-5.5)")
+    p.add_argument("--lite", action="store_true",
+                   help="Use the cheaper tier model ($litmus_MODEL_LITE) for this run (ADR-033①)")
+    p.add_argument("--append-system-prompt", metavar="TEXT",
+                   help="Extra instructions appended to the system prompt (N4)")
     p.add_argument("--base-url", help="API base URL (default: $OPENAI_BASE_URL)")
     p.add_argument("--api-key", help="API key (default: $OPENAI_API_KEY)")
     p.add_argument("-p", "--prompt", help="One-shot prompt (non-interactive mode)")
@@ -73,6 +86,9 @@ def main():
         config.base_url = args.base_url
     if args.api_key:
         config.api_key = args.api_key
+    # N3 模型分层（run 级）：--lite 切便宜档（litmus_MODEL_LITE），未设回退主力
+    if args.lite:
+        config.model = config.model_lite or config.model
 
     # 校验 key：三种 provider 的来源都没有 key 就提示并退出
     if not config.api_key:
@@ -115,6 +131,7 @@ def main():
         max_context_tokens=config.max_context_tokens,
         permission=permission,
         hooks=load_hooks(),
+        system_extra=getattr(args, "append_system_prompt", "") or "",
     )
 
     # 恢复已保存的会话：把上次的 messages 与模型塞回 agent，实现续聊
@@ -177,7 +194,7 @@ def _run_once(agent: Agent, prompt: str):
         err_console.print(f"[dim]{tok}[/dim]", end="")
 
     try:
-        agent.chat(prompt, on_token=on_token, on_tool=on_tool, on_reasoning=on_reasoning)
+        agent.chat(_expand_at_files(prompt), on_token=on_token, on_tool=on_tool, on_reasoning=on_reasoning)
     except KeyboardInterrupt:
         console.print("\n[yellow]Interrupted.[/yellow]")
         sys.exit(130)
@@ -353,15 +370,32 @@ def _repl(agent: Agent, config: Config):
             console.print(f"[green]Session saved: {sid}[/green]")
             console.print(f"Resume with: litmus -r {sid}")
             continue
-        if user_input == "/diff":
-            # 列出本次会话中修改过的文件
+        if user_input == "/diff" or user_input.startswith("/diff "):
+            # N6：无参 = 文件列表（现状）；/diff <n> = 第 n 个改动文件的统一 diff
             from .tools.edit import _changed_files
-            if not _changed_files:
-                console.print("[dim]No files modified this session.[/dim]")
+            arg = user_input[5:].strip()
+            if not arg:
+                if not _changed_files:
+                    console.print("[dim]No files modified this session.[/dim]")
+                else:
+                    console.print(f"[bold]Files modified this session ({len(_changed_files)}):[/bold]")
+                    for i, f in enumerate(sorted(_changed_files), 1):
+                        console.print(f"  [cyan]{i}. {f}[/cyan]  — /diff {i} for the unified diff")
+                continue
+            try:
+                idx = int(arg) - 1
+                target = sorted(_changed_files)[idx]
+            except (ValueError, IndexError):
+                target = arg  # 也接受直接给路径
+            diff_lines = _diff_one(target)[:200]
+            if not diff_lines:
+                console.print("[dim]No differences found (no checkpoint or git diff for it).[/dim]")
             else:
-                console.print(f"[bold]Files modified this session ({len(_changed_files)}):[/bold]")
-                for f in sorted(_changed_files):
-                    console.print(f"  [cyan]{f}[/cyan]")
+                for line in diff_lines:
+                    style = ("green" if line.startswith("+") and not line.startswith("+++")
+                             else "red" if line.startswith("-") and not line.startswith("---")
+                             else "dim" if line.startswith("@@") else None)
+                    console.print(line, style=style, markup=False, highlight=False)
             continue
         if user_input == "/undo":
             # 撤销最近一次修改类操作，并提示剩余可撤销数量
@@ -389,6 +423,9 @@ def _repl(agent: Agent, config: Config):
         if user_input.startswith("/"):
             console.print(f"[yellow]Unknown command: {user_input.split()[0]} (try /help)[/yellow]")
             continue
+
+        # N8 @-file 引用：@token 展开为文件内容块（用户主动引用，限量）
+        user_input = _expand_at_files(user_input)
 
         # 调用 agent；streamed 收集流式输出的 token，用于判断本次是否产生过内容
         streamed: list[str] = []
@@ -496,6 +533,63 @@ def _show_help():
 def _brief(kwargs: dict, maxlen: int = 80) -> str:
     s = ", ".join(f"{k}={repr(v)[:40]}" for k, v in kwargs.items())
     return s[:maxlen] + ("..." if len(s) > maxlen else "")
+
+
+# _expand_at_files: N8 @-file 引用——@token 展开为文件内容块
+def _expand_at_files(text: str, max_files: int = 5, max_chars: int = 2000) -> str:
+    """@token 展开为文件内容（≤5 个、各 ≤2000 字符）。
+
+    用户主动引用自己指的文件——信任级高于网页（仍限量）。缺失/不可读/
+    超限保持原 token 不动；凭证路径（ADR-030③）一样被拒。
+    """
+    count = 0
+
+    def repl(m):
+        nonlocal count
+        rel = m.group(1)
+        if count >= max_files:
+            return m.group(0)
+        p = Path(rel)
+        if not p.is_file() or is_credential_path(rel):
+            return m.group(0)
+        count += 1
+        try:
+            content = p.read_text(encoding="utf-8", errors="replace")[:max_chars]
+        except OSError:
+            return m.group(0)
+        return f"[file: {rel}]\n{content}\n[/file {rel}]"
+
+    return _AT_RE.sub(repl, text)
+
+
+# _diff_one: 单文件统一 diff（N6：检查点前像 vs 当前；无前像试 git diff）
+def _diff_one(path_str: str) -> list[str]:
+    prior = None
+    try:
+        from .checkpoints import original
+        prior = original(path_str)
+    except (OSError, ValueError):
+        prior = None
+    has_prior = prior is not None
+    p = Path(path_str)
+    now_lines = p.read_text(encoding="utf-8", errors="replace").splitlines() if p.is_file() else []
+    before_lines = (prior or b"").decode("utf-8", errors="replace").splitlines() if has_prior else []
+    diff = list(difflib.unified_diff(
+        before_lines, now_lines,
+        fromfile=f"{path_str} (before)", tofile=f"{path_str} (now)", lineterm="",
+    ))
+    if not diff and not has_prior:
+        # 无检查点前像：回退 git diff（仓内文件可能被 bash 改过）
+        try:
+            git = subprocess.run(
+                ["git", "diff", "--", path_str], capture_output=True, text=True,
+                encoding="utf-8", errors="replace", timeout=30, check=False, cwd=".",
+            )
+            if git.stdout.strip():
+                return git.stdout.strip().splitlines()
+        except OSError:
+            pass
+    return diff
 
 
 # _auto_journal: 每轮对话结束的静默存档（ADR-027 补遗），返回会话 sid
