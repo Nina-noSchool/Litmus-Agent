@@ -407,19 +407,6 @@ def test_sub_agent_cwd_does_not_leak_into_parent(tmp_path, monkeypatch):
         set_tracked_cwd(prev)
 
 
-def test_reset_clears_todo_list():
-    """/reset must drop the dead conversation's checklist from the system prompt."""
-    from litmus.tools.todo import TodoWriteTool
-
-    todo = TodoWriteTool()
-    agent = Agent(llm=LLM.__new__(LLM), tools=[todo])
-    todo.execute(tasks=[{"content": "fix parser bug", "status": "in_progress"}])
-    assert "fix parser bug" in agent._full_messages()[0]["content"]
-    agent.reset()
-    assert todo._tasks == []
-    assert "# Current task list" not in agent._full_messages()[0]["content"]
-
-
 def test_agent_tool_scope_is_per_instance():
     """An Agent restricted to a subset of tools must not resolve tools outside it."""
     only_read = [get_tool("read_file")]
@@ -478,38 +465,8 @@ def test_interrupt_backfills_missing_tool_replies():
     assert ids.count("a") == 1  # the already-answered call wasn't duplicated
 
 
-# --- Task list injection ---
-
-def test_todo_list_is_injected_into_system_context():
-    """After a todo_write call, the next request must carry the list in the system message."""
-    from litmus.tools.todo import TodoWriteTool
-    todo = TodoWriteTool()
-    agent = Agent(llm=LLM.__new__(LLM), tools=[todo])
-
-    todo.execute(tasks=[
-        {"content": "fix the bug", "status": "in_progress"},
-        {"content": "add a test", "status": "pending"},
-    ])
-    system = agent._full_messages()[0]["content"]
-    assert "# Current task list" in system
-    assert "1. [in_progress] fix the bug" in system
-    assert "2. [pending] add a test" in system
-
-
-def test_todo_injection_tracks_updates():
-    """The injection is rebuilt every round: updates show, an empty list injects nothing."""
-    from litmus.tools.todo import TodoWriteTool
-    todo = TodoWriteTool()
-    agent = Agent(llm=LLM.__new__(LLM), tools=[todo])
-
-    todo.execute(tasks=[{"content": "only task", "status": "in_progress"}])
-    todo.execute(tasks=[{"content": "only task", "status": "done"}])
-    system = agent._full_messages()[0]["content"]
-    assert "[done] only task" in system
-    assert "[in_progress] only task" not in system
-
-    todo.execute(tasks=[])
-    assert "# Current task list" not in agent._full_messages()[0]["content"]
+# --- Task list（ADR-034：todo 状态经工具结果尾部追加，system 稳定） ---
+# v1 的三个注入断言已迁往 tests/test_todo_adr034.py（W1 语义改写）。
 
 
 def test_agent_without_todo_tool_injects_nothing():

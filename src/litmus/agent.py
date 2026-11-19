@@ -65,19 +65,15 @@ class Agent:
         except (TypeError, ValueError):
             self._schema_tokens = 0
 
-    # _full_messages: 把 system（+规划提示+任务清单）与历史消息拼成发给模型的完整消息
+    # _full_messages: 把 system（+规划提示）与历史消息拼成发给模型的完整消息
     def _full_messages(self) -> list[dict]:
         system = self._system
-        # 每轮重新注入（和下面的任务清单同理），所以两轮之间切换开关
-        # 会在下一次请求立即生效
+        # plan 开关注入保留（切换罕见——一次 bust 可接受，ADR-034 边界）
         if self.plan_mode:
             system += "\n\n" + PLAN_MODE_PROMPT
-        # 任务清单每轮重注入，模型看到的永远是最新状态，
-        # 而不是埋在旧工具结果里的过期副本
-        if self._todo is not None:
-            rendered = self._todo.render()
-            if rendered:
-                system += "\n\n# Current task list\n" + rendered
+        # 任务清单不再进 system（ADR-034：每轮重拼是最大缓存击穿源）——
+        # todo 状态改经 todo_write 结果的 [system-reminder] 尾部追加，
+        # 前缀自此会话稳定
         return [{"role": "system", "content": system}] + self.messages
 
     # _tool_schemas: 返回全部工具的函数定义 schema，供 LLM 了解可调用项
