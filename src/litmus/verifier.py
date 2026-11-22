@@ -182,6 +182,7 @@ class Verifier:
         pass_to_pass: list[str],
         anti_cheat: CheatScanResult | None = None,
         mutation_survived: bool | None = None,
+        known_failures: set[str] | None = None,
     ) -> Verdict:
         scan = anti_cheat or CheatScanResult()
 
@@ -220,10 +221,13 @@ class Verifier:
             if index[name].outcome not in ("pass",):
                 return self._fail_target(index[name], "PASS_TO_PASS")
 
-        # 6. 清单外失败 → fail（防御性回归检查）
+        # 6. 清单外失败 → fail（防御性回归检查）；known_failures 例外
+        # （业务模式 ADR-036：基线就红的测试不是本次改动造成的——放行，
+        # 防"预存失败仓库"被误伤；新破的测试仍 fail）
+        known = known_failures or set()
         targets = set(fail_to_pass) | set(pass_to_pass)
         for test in run.tests:
-            if test.name not in targets and test.outcome == "fail":
+            if test.name not in targets and test.outcome == "fail" and test.name not in known:
                 return self._fail_target(test, "UNTRACKED")
 
         # 6.5. 变异存活 → 测试空洞（证据不足），判 unknown 不判 fail——

@@ -66,8 +66,15 @@ def _git_sha() -> str:
 
 
 def _regression_hash() -> str:
+    """回归集内容指纹（python 口径，ADR-036）：java 冒烟夹具（minijava-001）
+    不入 python 回归集指纹——两口径分账，T6.2 的归档值对 python 任务集保持
+    稳定（否则今天新增的 java 任务会让 materialize 拒绝、卡片降级）。"""
+    import json as _json
+
     h = hashlib.sha256()
     for f in sorted((HERE / "tasks").glob("*.json")):
+        if _json.loads(f.read_text(encoding="utf-8")).get("language", "python") != "python":
+            continue
         h.update(f.name.encode())
         h.update(f.read_bytes())
     return h.hexdigest()[:16]

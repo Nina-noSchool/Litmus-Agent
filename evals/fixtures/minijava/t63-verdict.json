@@ -1,0 +1,70 @@
+{
+  "task": "T6.3 java assembly smoke (ADR-035)",
+  "base_image": "litmus-java-base",
+  "repo_image": "repo-t63-smoke",
+  "image_id": "sha256:f13c98ce1b8410bccfd69c087b9379e46861aabad54c153dc4497f546890b34c",
+  "scenarios": [
+    {
+      "scenario": "pass",
+      "verdict": {
+        "outcome": "pass",
+        "evidence": [
+          {
+            "kind": "test",
+            "file": "src/test/java/com/minijava/YearUtilTest.java",
+            "line": null,
+            "excerpt": ""
+          }
+        ],
+        "anti_cheat": {
+          "clean": true,
+          "findings": [],
+          "flags": []
+        }
+      },
+      "evidence": [
+        "[pass/test] src/test/java/com/minijava/YearUtilTest.java "
+      ],
+      "events": [
+        "transitions: LOCATE -> EDIT -> TEST -> VERIFY -> DONE",
+        "two-phase events: 6 intents"
+      ],
+      "vm_patches": 1
+    },
+    {
+      "scenario": "rollback",
+      "last_verdict": "fail",
+      "rollback_report": "rollback_full done; tree_hash matches baseline (8557832c01b8)",
+      "events": [
+        "transitions: LOCATE -> EDIT -> TEST -> VERIFY -> REPAIR -> EDIT -> TEST -> VERIFY -> REPAIR -> EDIT -> TEST -> VERIFY -> REPAIR -> ROLLBACK -> DONE",
+        "two-phase events: 18 intents"
+      ],
+      "repair_rounds": 2
+    },
+    {
+      "scenario": "recovery",
+      "crashed_mid_edit": true,
+      "reconcile": [],
+      "verdict": {
+        "outcome": "pass",
+        "evidence": [
+          {
+            "kind": "test",
+            "file": "src/test/java/com/minijava/YearUtilTest.java",
+            "line": null,
+            "excerpt": ""
+          }
+        ],
+        "anti_cheat": {
+          "clean": true,
+          "findings": [],
+          "flags": []
+        }
+      },
+      "events": [
+        "transitions: LOCATE -> EDIT -> TEST -> VERIFY -> DONE",
+        "two-phase events: 6 intents"
+      ]
+    }
+  ]
+}

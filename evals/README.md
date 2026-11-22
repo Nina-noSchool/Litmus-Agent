@@ -27,6 +27,10 @@
 | 10 | validators-004 | validators mastercard 2-series BIN 范围过宽（Mir 卡穿透，0.36.0 发布） | ✅ P2P 938/956 + 防恒真 2 Mir 负例 fail 实证 |
 | 11-20 | **待采集** | 活水协议（见下） | 自采脚本就绪（`litmus.regression`），逐个走 F2P 防恒真验证后入库 |
 
+**Java 冒烟口径（ADR-035，不入上表口径）**：`t63_java_smoke.py`——minijava
+夹具（minidate #7 的 Java 孪生）三剧本真容器全通（pass/rollback/recovery）；
+Java 消融数字 = 待采集决策（活水协议 Java 版）。
+
 **口径诚实**：10–20 个的任务量是 T6.2 主评测的规模前提；**当前 10/10，T6.2 的规模门槛已达标**。采集
 闸门两次自动拦截不合格候选：packaging hash/eq 修复实为回归守卫（base 上
 金标准即 pass，防恒真不过）；packaging/pluggy 整仓不可判定（被测库是

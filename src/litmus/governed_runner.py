@@ -41,7 +41,7 @@ patches 落 VM 工作区、不在差分范围（不属于 agent 世界）。
 
 模型可见字符串英文（ADR-016）。单测经模块级函数名换假件——VM 侧 I/O
 全部收口在本模块名字下（init_task/snapshot_round/rollback_full/tree_hash/
-run_pytest_hardened/_sync_world），这是唯一接缝，无第二实现。
+_hardened_run/_sync_world），这是唯一接缝，无第二实现。
 """
 
 from __future__ import annotations
@@ -69,7 +69,7 @@ from .memory import ScrutinyBoost
 from .recovery import Reconciler, TaskLock, TwoPhaseTransition
 from .regression import TaskInstance
 from .repomap import build_repo_map, skeleton
-from .sandbox import EXEC_BACKEND, SSH_TARGET, _put_file_wsl, exec_vm, run_pytest_hardened
+from .sandbox import EXEC_BACKEND, SSH_TARGET, _put_file_wsl, exec_vm, run_mvn_hardened, run_pytest_hardened
 from .snapshot import (
     TriedItem,
     compact_for_state,
@@ -80,7 +80,7 @@ from .statemachine import State, StateMachine
 from .styleprofile import build_style_profile, inject_style_profile
 from .taskrunner import TaskRunner
 from .transactions import init_task, rollback_full, snapshot_round, tree_hash
-from .verifier import CheatScanResult, Verdict, Verifier
+from .verifier import CheatScanResult, TestRunResult, Verdict, Verifier
 
 # 上下文配额（§3.5 配额表）：repo map 骨架 = LOCATE 附加 3k；风格档案 = EDIT-④ ≤600
 _REPOMAP_BUDGET = 3_000
@@ -96,13 +96,16 @@ _TERSINESS = (
 _TEST_TARGETS = "tests"
 _TEST_TIMEOUT = 600
 
-# 同步路径的硬断言：相对路径每段必须是纯文件名安全字符（无 shell 元字符、无 ..）
+# 同步路径的硬断言：相对路径每段必须是纯文件名安全字符（无 shell 元字符、
+# 无 ..）。第三轮审计（2026-11-22）修正：[A-Za-z0-9._-] 字符集包含点，
+# ".." 段全匹配通过——显式拒绝（消毒器的职责就是不信任上游；今天 rglob
+# 产出的 rel 结构上不含 ".."，但这条链的未来调用方没有这个结构性保证）
 _SAFE_PART = re.compile(r"[A-Za-z0-9._-]+")
 
 
 def _safe_rel(rel: str) -> bool:
     parts = rel.split("/")
-    return bool(parts) and all(_SAFE_PART.fullmatch(p) for p in parts)
+    return bool(parts) and all(p not in ("..", ".") and _SAFE_PART.fullmatch(p) for p in parts)
 
 
 class GuardedContextManager:
@@ -264,6 +267,7 @@ class GovernedRunner:
         memory_card: str = "",
         scrutiny: ScrutinyBoost | None = None,
         mutation_runner: Callable[[dict[str, str]], bool] | None = None,
+        test_mode: bool = True,
     ):
         self.task = task
         self.task_id = task.task_id
@@ -271,6 +275,9 @@ class GovernedRunner:
         self.llm = llm
         self.store_dir = Path(store_dir)
         self.max_repair_rounds = max_repair_rounds
+        # 业务模式无测试口径（ADR-036 W5）：标尺缺位（仓库无稳定绿测试）时
+        # 裁决 = 防作弊关，测试执行跳过——横幅由入口层打印，这里如实降级
+        self.test_mode = test_mode
         self._fixture = Path(fixture)
         self._style_enabled = style_enabled
         self._style_quota = style_quota
@@ -412,6 +419,16 @@ class GovernedRunner:
 
     # ---- 真三态闸门（①）----
 
+    # _hardened_run: 加固跑测的语言分发（ADR-035）——验证世界按
+    # TaskInstance.language 查配方表：python → pytest 加固面；java →
+    # mvn -o 加固面（evidence_root = staging，classname→文件绑定用）。
+    # 这是模块 docstring "VM 侧 I/O 收口" 纪律的延续：分发收口在一个
+    # 名字下，无第二实现
+    def _hardened_run(self):
+        if self.task.language == "java":
+            return run_mvn_hardened(self.task_id, self.image, timeout=_TEST_TIMEOUT, evidence_root=self.staging)
+        return run_pytest_hardened(self.task_id, self.image, targets=_TEST_TARGETS, timeout=_TEST_TIMEOUT)
+
     def _verify(self) -> str:
         """verify 注入点：同步 → 补丁固化 → 加固真跑 → 污染/契约关 → 三态判定 → 证据回验。"""
         self._verify_round += 1
@@ -442,14 +459,29 @@ class GovernedRunner:
                     },
                 )
             )
-        # 加固真跑：非 root agent + python -I + 断网容器（T2.5 全链）
-        run = run_pytest_hardened(self.task_id, self.image, targets=_TEST_TARGETS, timeout=_TEST_TIMEOUT)
+        # 加固真跑：非 root + 断网容器（T2.5 全链）；语言分发（ADR-035）；
+        # 无测试口径（ADR-036 W5）跳过执行——裁决 = 防作弊关
+        run = self._hardened_run() if self.test_mode else TestRunResult(artifact="no-test-mode")
         # 污染关：diff = 历轮真补丁拼接；契约关：保护面现状 vs 任务起点基线
         scan = scan_diff("\n".join(self.patches))
         surface = check_protected_surface(self._manifest_base, protected_manifest(self.staging))
         if surface:
             scan = CheatScanResult(clean=False, findings=scan.findings + surface, flags=scan.flags)
-        verdict = Verifier().verify(run, self.task.fail_to_pass, self.task.pass_to_pass, anti_cheat=scan)
+        if self.test_mode:
+            verdict = Verifier().verify(
+                run,
+                self.task.fail_to_pass,
+                self.task.pass_to_pass,
+                anti_cheat=scan,
+                known_failures=set(self.task.known_failures) or None,
+            )
+        else:
+            # 无测试口径：标尺缺位如实降级——pass 的先决条件只剩防作弊关干净
+            verdict = Verdict(
+                outcome="pass" if scan.clean else "fail",
+                evidence=[],
+                anti_cheat=scan,
+            )
         # 翻盘证据接缝（ADR-032②）：非 pass verdict 留档（pass 覆盖 last_verdict
         # 之后仍可回溯「翻盘前哪错了」）
         if verdict.outcome != "pass":
@@ -464,7 +496,7 @@ class GovernedRunner:
         # 幸存者沿证据降级同路径把 pass 降为 unknown。mutation_runner 缺位时
         # 显式留账（scrutiny 事件），不静默跳过——请求与执行要可区分。
         mutation_survivors: list[str] = []
-        if self.scrutiny is not None and self.scrutiny.force_mutation and outcome == "pass":
+        if self.scrutiny is not None and self.scrutiny.force_mutation and outcome == "pass" and self.test_mode:
             if self.mutation_runner is None:
                 store.append(
                     Event(
@@ -476,10 +508,13 @@ class GovernedRunner:
                     )
                 )
             else:
+                # 变异源按语言取（ADR-035）：比较符翻转表对两语言同效（C 系
+                # 运算符），注释家族差异在 mutants_for 内部吸收
+                mut_suffix = ".java" if self.task.language == "java" else ".py"
                 sources = {
                     rel: (self.staging / rel).read_text(encoding="utf-8", errors="replace")
                     for rel in changed
-                    if rel.endswith(".py") and (self.staging / rel).is_file()
+                    if rel.endswith(mut_suffix) and (self.staging / rel).is_file()
                 }
                 mutation_survivors = spot_check(sources, self.mutation_runner, limit=3)
                 store.append(
@@ -507,6 +542,7 @@ class GovernedRunner:
                     "evidence_problems": evidence_problems,
                     "mutation_survivors": len(mutation_survivors),
                     "tests": len(run.tests),
+                    "mode": "test" if self.test_mode else "no-test",
                 },
             )
         )
@@ -523,7 +559,7 @@ class GovernedRunner:
         事件入账。不做防作弊扫描入账——OFF 臂的度量是假成功率，不是防作弊。
         """
         _sync_world(self._fixture, self.staging, self.vm_dir)
-        run = run_pytest_hardened(self.task_id, self.image, targets=_TEST_TARGETS, timeout=_TEST_TIMEOUT)
+        run = self._hardened_run()
         verdict = Verifier().verify(run, self.task.fail_to_pass, self.task.pass_to_pass)
         StateStore(self.store_dir).append(
             Event(
@@ -721,8 +757,15 @@ def _is_vcs(rel: str) -> bool:
 
 # 构建产物噪声（dry-run 实证：夹具里休眠的 cpython-314.pyc 在 agent 本地跑测后
 # "消失"，差分误报删除、触发空提交崩溃）——它们是解释器的副产物，不是 agent
-# 的工作产物，双侧永远不进差分
-_NOISE_PARTS = {"__pycache__", ".pytest_cache"}
+# 的工作产物，双侧永远不进差分。target/ = maven 构建产物（Java 路径，ADR-035）。
+# 业务模式（ADR-036 狗粮实证）：agent 在 staging 里装包/建虚拟环境是合法行为，
+# 但 .venv/node_modules/构建产物是依赖噪声不是工作产物——不进差分，否则
+# 业务仓的差分会被数千个 site-packages 文件淹没（首个文件名带 shell 元字符
+# 的还会被 _safe_rel 正确拒收、直接炸任务）
+_NOISE_PARTS = {
+    "__pycache__", ".pytest_cache", "target",
+    ".venv", "venv", "node_modules", "dist", "build", ".gradle", ".idea", "__pypackages__",
+}
 
 
 def _is_noise(rel: str) -> bool:
@@ -939,9 +982,9 @@ def restore_base(task: TaskInstance, base_dir: Path, conftest_template: Path | N
     """基底契约恢复（每个单元开工前调用）：回到 base_commit + 金标准 test_patch。
 
     基底目录是采集遗留的可复用模板，但 agent 会探索到它并直接修改——首轮
-    评测实证：5 个基底被改出 M 标记（包括测试文件本身），被污染的模板会毒化
-    后续所有单元（on/r2 复制到已修复的基线 = 任务失效）。恢复三步：reset 到
-    base_commit → 应用金标准 test_patch → conftest 注入（src 布局）。
+    评测实证：5 个基底被改出 M 标记（包括测试文件本身），被污染的模板会
+    毒化后续所有单元（on/r2 复制到已修复的基线 = 任务失效）。恢复三步：
+    reset 到 base_commit → 应用金标准 test_patch → conftest 注入（src 布局）。
     """
     log: list[str] = []
     base = _safe_join(Path(base_dir).parent, Path(base_dir).name)

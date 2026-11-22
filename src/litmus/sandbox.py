@@ -31,9 +31,10 @@ import tarfile
 import time
 from pathlib import Path
 
-from .ctxgov import parse_pytest_report
+from .ctxgov import parse_pytest_report, parse_surefire_reports
 from .events import normalize_task_id
 from .verifier import TestOutcome, TestRunResult
+from .verifstack import JAVA_BASE_DOCKERFILE, JAVA_BASE_IMAGE, JAVA_REPO_DOCKERFILE
 
 SSH_TARGET = os.environ.get("LITMUS_VM", "litmus-vm")
 WORKSPACES = "~/litmus/workspaces"
@@ -109,21 +110,36 @@ def _write_remote(path: str, content: str) -> None:
         raise RuntimeError("remote write failed: " + proc.stderr[:200])
 
 
-# ensure_base_image: 基础镜像幂等构建（已有则跳过）
-def ensure_base_image() -> str:
-    code, out, _ = exec_vm(_INSPECT_EXISTS_TEMPLATE.replace("__IMAGE__", _BASE_IMAGE))
+# ensure_base_image: 基础镜像幂等构建（已有则跳过）。配方/镜像名参数化
+# （ADR-035：java 配方同一函数、不同常量——无第二实现）
+def ensure_base_image(dockerfile: str = _BASE_DOCKERFILE, image: str = _BASE_IMAGE) -> str:
+    code, out, _ = exec_vm(_INSPECT_EXISTS_TEMPLATE.replace("__IMAGE__", image))
     if "EXISTS" in out:
-        return _BASE_IMAGE
+        return image
     build_dir = _BUILD_DIR + "/base"
-    _write_remote(build_dir + "/Dockerfile", _BASE_DOCKERFILE)
-    code, _, err = exec_vm(_BASE_BUILD_TEMPLATE.replace("__DIR__", build_dir).replace("__IMAGE__", _BASE_IMAGE), timeout=600)
+    _write_remote(build_dir + "/Dockerfile", dockerfile)
+    code, _, err = exec_vm(_BASE_BUILD_TEMPLATE.replace("__DIR__", build_dir).replace("__IMAGE__", image), timeout=600)
     if code != 0:
         raise RuntimeError("base image build failed: " + err[:300])
-    return _BASE_IMAGE
+    return image
 
 
-# build_repo_image: per-repo 依赖预装（构建阶段联网）→ 镜像 hash 入 env_fp
-def build_repo_image(task_id: str, lock_local: Path, base: str = _BASE_IMAGE) -> tuple[str, str]:
+# build_repo_image: per-repo 依赖预装（构建阶段联网）→ 镜像 hash 入 env_fp。
+# dockerfile/remote_name 参数化（ADR-035）：python 传 requirements.lock，
+# java 传 pom.xml——同一函数两个配方，无第二实现。
+# extra_files/extra_dirs（ADR-036 业务烤层）：追加投递到构建上下文的
+# 单文件/目录（remote 相对路径 → 本地路径）——src 布局仓的 pyproject/src
+# 烤层经此进入，锁文件本体仍是第一公民。
+def build_repo_image(
+    task_id: str,
+    lock_local: Path,
+    base: str = _BASE_IMAGE,
+    *,
+    dockerfile: str | None = None,
+    remote_name: str = "requirements.lock",
+    extra_files: dict[str, Path] | None = None,
+    extra_dirs: dict[str, Path] | None = None,
+) -> tuple[str, str]:
     """锁文件 → 专用镜像。返回 (镜像引用, 镜像内容 hash)。"""
     clean = normalize_task_id(task_id)
     if not _BUILD_DIR_SAFE.fullmatch(clean):
@@ -133,11 +149,11 @@ def build_repo_image(task_id: str, lock_local: Path, base: str = _BASE_IMAGE) ->
     image = "repo-" + clean
     build_dir = _BUILD_DIR + "/" + clean
     host_build = build_dir
-    _write_remote(host_build + "/Dockerfile", _REPO_DOCKERFILE.replace("__BASE__", base))
+    _write_remote(host_build + "/Dockerfile", (dockerfile or _REPO_DOCKERFILE).replace("__BASE__", base))
     if EXEC_BACKEND == "wsl":
-        _put_file_wsl(host_build + "/requirements.lock", lock_local.read_bytes())
+        _put_file_wsl(host_build + "/" + remote_name, lock_local.read_bytes())
     else:
-        remote_lock = SSH_TARGET + ":" + host_build + "/requirements.lock"
+        remote_lock = SSH_TARGET + ":" + host_build + "/" + remote_name
         proc = subprocess.run(
             ["scp", str(lock_local), remote_lock],
             capture_output=True,
@@ -149,6 +165,29 @@ def build_repo_image(task_id: str, lock_local: Path, base: str = _BASE_IMAGE) ->
         )
         if proc.returncode != 0:
             raise RuntimeError("lock scp failed: " + proc.stderr[:200])
+    for rel, local in (extra_files or {}).items():
+        if EXEC_BACKEND == "wsl":
+            _put_file_wsl(host_build + "/" + rel, Path(local).read_bytes())
+        else:
+            proc = subprocess.run(
+                ["scp", str(local), SSH_TARGET + ":" + host_build + "/" + rel],
+                capture_output=True, check=False, text=True, encoding="utf-8", errors="replace", timeout=120,
+            )
+            if proc.returncode != 0:
+                raise RuntimeError("extra file scp failed: " + proc.stderr[:200])
+    for rel, local in (extra_dirs or {}).items():
+        if EXEC_BACKEND == "wsl":
+            code, _, err = exec_vm("mkdir -p " + build_dir + "/" + rel)
+            if code != 0:
+                raise RuntimeError("extra dir mkdir failed: " + err[:200])
+            _put_dir_wsl(Path(local), build_dir + "/" + rel)
+        else:
+            proc = subprocess.run(
+                ["scp", "-r", str(local), SSH_TARGET + ":" + build_dir + "/" + rel],
+                capture_output=True, check=False, text=True, encoding="utf-8", errors="replace", timeout=300,
+            )
+            if proc.returncode != 0:
+                raise RuntimeError("extra dir scp failed: " + proc.stderr[:200])
     code, _, err = exec_vm(_REPO_BUILD_TEMPLATE.replace("__DIR__", build_dir).replace("__IMAGE__", image), timeout=600)
     if code != 0:
         raise RuntimeError("repo image build failed: " + err[:300])
@@ -475,3 +514,161 @@ def run_pytest_hardened(task_id: str, image: str, targets: str = "tests", timeou
     if "INTERNALERROR" in stdout or ("no tests ran" in stdout.lower() and not tests):
         harness_error = stdout.strip()[:500]
     return TestRunResult(tests=tests, exit_code=exit_code, artifact="/ws/pytest-raw.log", harness_error=harness_error)
+
+
+# ---- Java 验证栈（ADR-035）：镜像包装 + mvn -o 加固跑测 + surefire 回读 ----
+
+# Java 加固验证模板：非 root agent + 断网旗（--network none）+ mvn -o（Maven
+# 原生离线：依赖解析被 -Dmaven.repo.local=/opt/m2 锁死——只读 root 所有仓库，
+# agent 只写 target/，classpath 污染面 = Python 侧 venv 防线的 Java 对称物）+
+# -nsu（快照不更新，确定性）。跑前清上一轮 surefire 报告（轮间确定性）；
+# XML 报告经 bind-mount 落工作区，由同脚本 cat 回读（stdin 纪律：脚本走
+# exec_vm 的 stdin，argv 恒为纯常量）。
+# 跑前放权（t63 冒烟实测：wsl 默认用户 root，工作区文件 root 属主——maven
+# 必须写 target/，容器内 agent(uid 1000) 对只读挂载直接编译失败）。
+# 放权面 = **仅 target/ + 工作区根目录的写位**（安全审计 2026-11-22 收窄）：
+# 早期版本曾 `find ... -exec chmod a+rwX` 全量放权（.git prune）——那把保护面
+# 也放开了：容器内被测代码可改写 VM 侧测试/pom，且 sync 只推 staging 变更、
+# 被篡改文件跨轮存活 → 下一轮编译被篡改的金标准测试 = 假 pass 通道。现在
+# src/tests/pom/.git 保持 root 只读，maven 的唯一合法写面就是 target/。
+_MVN_VERIFY_TEMPLATE = (
+    "cd ~/litmus/workspaces && rm -rf __TASK__/target; "
+    "chmod a+rwX __TASK__ && mkdir -p __TASK__/target && chmod a+rwX __TASK__/target; "
+    "docker run --rm --network none "
+    "-v \"$PWD/__TASK__\":/ws -w /ws --user agent -e HOME=/home/agent __IMAGE__ "
+    "mvn -o -B -nsu -Dmaven.repo.local=/opt/m2 clean test "
+    "> __TASK__/mvn-raw.log 2>&1; ec=$?; cat __TASK__/mvn-raw.log; "
+    "for f in __TASK__/target/surefire-reports/TEST-*.xml; do "
+    "[ -f \"$f\" ] && echo \"==XML== $f\" && cat \"$f\"; done; echo; echo EXIT:$ec"
+    # 注意 `echo;`：surefire XML 末行无换行符——不补空行的话 EXIT 标记会
+    # 粘在 </testsuite> 同一行，行首锚定失效、XML 段也变成坏尾（t63 冒烟实测）
+)
+
+
+# _split_exit: 容器脚本输出的 EXIT 标记切分（既有 4 处内联循环的同构提取，
+# 仅新代码使用——既有函数零迁移）
+def _split_exit(stdout: str) -> tuple[int | None, list[str]]:
+    exit_code = None
+    lines = stdout.splitlines()
+    for i in range(len(lines) - 1, -1, -1):
+        if lines[i].startswith("EXIT:"):
+            try:
+                exit_code = int(lines[i].split(":", 1)[1])
+            except ValueError:
+                pass
+            return exit_code, lines[:i]
+    return None, lines
+
+
+# _java_classfile_map: classname → 仓库相对路径（evidence file 绑定用）。
+# 无 package 声明的文件以裸类名入映射；同名类多份 = 留空不猜（ctxgov 兜底）
+_PACKAGE_RE = re.compile(r"^\s*package\s+([\w.]+)\s*;", re.MULTILINE)
+
+
+def _java_classfile_map(root: Path) -> dict[str, str]:
+    mapping: dict[str, str] = {}
+    seen: dict[str, int] = {}
+    for path in sorted(Path(root).rglob("*.java")):
+        text = path.read_text(encoding="utf-8", errors="replace")
+        m = _PACKAGE_RE.search(text)
+        cls = (m.group(1) + "." if m else "") + path.stem
+        seen[cls] = seen.get(cls, 0) + 1
+        mapping[cls] = path.relative_to(root).as_posix()
+    return {cls: rel for cls, rel in mapping.items() if seen[cls] == 1}
+
+
+# ensure_java_base_image: java 基础镜像幂等构建（ensure_base_image 的配方参数化调用）
+def ensure_java_base_image() -> str:
+    return ensure_base_image(dockerfile=JAVA_BASE_DOCKERFILE, image=JAVA_BASE_IMAGE)
+
+
+# build_java_repo_image: per-repo java 依赖烤层（pom.xml 坐标即锁，构建期联网）
+def build_java_repo_image(task_id: str, fixture_dir: Path, base: str = JAVA_BASE_IMAGE) -> tuple[str, str]:
+    """夹具目录（pom.xml + src/）→ 专用镜像。返回 (镜像引用, 镜像内容 hash)。
+
+    与 build_repo_image 的差异（ADR-035）：java 配方烤层需要 src/——烤层
+    末步用基线真跑一次 mvn test（-Dmaven.test.failure.ignore=true）把
+    surefire 运行时 provider 烤全（go-offline 已知盲区，t63 冒烟实测），
+    基线编译不过 = 烤层失败（夹具自检前移到镜像构建）。
+    """
+    clean = normalize_task_id(task_id)
+    if not _BUILD_DIR_SAFE.fullmatch(clean):
+        raise ValueError("unsafe build id")
+    if not _IMAGE_SAFE.fullmatch(base):
+        raise ValueError("unsafe base image")
+    fixture_dir = Path(fixture_dir)
+    if not (fixture_dir / "pom.xml").is_file():
+        raise ValueError("java fixture needs pom.xml")
+    image = "repo-" + clean
+    build_dir = _BUILD_DIR + "/" + clean
+    _write_remote(build_dir + "/Dockerfile", JAVA_REPO_DOCKERFILE.replace("__BASE__", base))
+    if EXEC_BACKEND == "wsl":
+        _put_file_wsl(build_dir + "/pom.xml", (fixture_dir / "pom.xml").read_bytes())
+        code, _, err = exec_vm("mkdir -p " + build_dir + "/src")
+        if code != 0:
+            raise RuntimeError("java build mkdir failed: " + err[:200])
+        _put_dir_wsl(fixture_dir / "src", build_dir + "/src")
+    else:
+        for rel in ("pom.xml", "src"):
+            proc = subprocess.run(
+                ["scp", "-r", str(fixture_dir / rel), SSH_TARGET + ":" + build_dir + "/" + rel],
+                capture_output=True,
+                check=False,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=300,
+            )
+            if proc.returncode != 0:
+                raise RuntimeError("java fixture scp failed: " + proc.stderr[:200])
+    code, _, err = exec_vm(_REPO_BUILD_TEMPLATE.replace("__DIR__", build_dir).replace("__IMAGE__", image), timeout=900)
+    if code != 0:
+        raise RuntimeError("repo image build failed: " + err[:300])
+    return image, docker_image_id(image)
+
+
+# run_mvn_hardened: Java 加固验证（run_pytest_hardened 的 Java 对称物）——
+# 非 root + 断网 + mvn -o + surefire XML 回读。evidence_root = agent 世界
+# staging（本地），供 classname → 相对路径映射（evidence file 绑定）
+def run_mvn_hardened(task_id: str, image: str, timeout: int = 600, evidence_root: Path | None = None) -> TestRunResult:
+    clean_task = normalize_task_id(task_id)
+    if not _SHELL_SAFE.fullmatch(clean_task):
+        raise ValueError("unsafe task id for docker path")
+    if not _IMAGE_SAFE.fullmatch(image):
+        raise ValueError("unsafe image reference")
+
+    script = _MVN_VERIFY_TEMPLATE.replace("__TASK__", clean_task).replace("__IMAGE__", image)
+    code, stdout, stderr = exec_vm(script, timeout=timeout)
+    if (code in (125, 255) or (EXEC_BACKEND == "wsl" and code != 0)) and not stdout:
+        return TestRunResult(tests=[], exit_code=None, artifact="/ws/mvn-raw.log", harness_error="exec backend failed: " + stderr[:300])
+
+    exit_code, lines = _split_exit(stdout)
+
+    # ==XML== 分段回读：标记行之后到下一标记行之间是一份 TEST-*.xml 原文
+    xml_texts: list[str] = []
+    current: list[str] | None = None
+    for line in lines:
+        if line.startswith("==XML== "):
+            if current:
+                xml_texts.append("\n".join(current))
+            current = []
+            continue
+        if current is not None:
+            current.append(line)
+    if current:
+        xml_texts.append("\n".join(current))
+
+    cmap = _java_classfile_map(evidence_root) if evidence_root is not None else {}
+    report = parse_surefire_reports(xml_texts, classfile_map=cmap)
+    harness_error = None
+    if not report.outcomes:
+        # 无报告 = 测试没跑成（编译失败/依赖解析失败/离线缺构件）——
+        # 判不了行为，只能 unknown；日志尾（==XML== 之前的 maven 输出）=
+        # 修复循环的可见事实
+        log_tail = []
+        for line in lines:
+            if line.startswith("==XML== "):
+                break
+            log_tail.append(line)
+        harness_error = ("maven produced no surefire reports (exit " + str(exit_code) + "): ") + "\n".join(log_tail).strip()[-800:]
+    return TestRunResult(tests=report.outcomes, exit_code=exit_code, artifact="/ws/mvn-raw.log", harness_error=harness_error)

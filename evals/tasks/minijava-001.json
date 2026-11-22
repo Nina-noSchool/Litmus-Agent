@@ -1,0 +1,18 @@
+{
+  "task_id": "minijava-001",
+  "repo_url": "fixture://evals/fixtures/minijava",
+  "base_commit": "baseline",
+  "language": "java",
+  "issue_text": "Issue #7: YearUtil.isLeap reports 1900 as a leap year. Century years are only leap years when divisible by 400: 1900 is NOT a leap year, 2000 IS a leap year.",
+  "test_patch": "inline:src/test/java/ (golden tests shipped with fixture; agent code patches may not touch them)",
+  "fail_to_pass": [
+    "com.minijava.YearUtilTest::test_century_years"
+  ],
+  "pass_to_pass": [
+    "com.minijava.YearUtilTest::test_regular_years",
+    "com.minijava.YearUtilTest::test_february",
+    "com.minijava.YearUtilTest::test_other_months",
+    "com.minijava.YearUtilTest::test_month_out_of_range"
+  ],
+  "source": "Java twin of minidate-001 (self-built fixture, ADR-035): F2P fails at baseline (year%4==0 has no century rule), P2P green; validation = t63 smoke script over offline mvn -o container"
+}

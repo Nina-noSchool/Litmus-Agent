@@ -1,12 +1,12 @@
 <div align="center">
 
-![tests](https://img.shields.io/badge/tests-561%20passed-brightgreen)
+![tests](https://img.shields.io/badge/tests-624%20passed-brightgreen)
 ![python](https://img.shields.io/badge/python-3.12-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
 ![engine](https://img.shields.io/badge/engine-1991_LoC-informational)
-![governance](https://img.shields.io/badge/governance-~3200_LoC-red)
+![governance](https://img.shields.io/badge/governance-~3400_LoC-red)
 
-**engine-1991_LoC** · 49 files · 9,965 physical lines · 7,732 net
+**engine-1991_LoC** · 51 files · 11,202 physical lines · 8,692 net
 
 [简体中文](./README.md) | **English**
 
@@ -77,7 +77,7 @@ flowchart TD
 |---|---|---|
 | **Six-state machine** | Explicit task lifecycle, closed transition table, persist-then-advance | JSONL event ledger · two-phase actions · reconciler · kill -9 recovery |
 | **Three-state gate** | Seven rules, short-circuit evaluation | Unknown is never a pass · evidence bound to file:line |
-| **Four anti-cheat gates** | Contract / pollution / mutation / evidence, layered | Protected-surface hash · 58 flags blind review · mutation spot-check |
+| **Four anti-cheat gates** | Contract / pollution / mutation / evidence, layered | Protected-surface hash · 58+ flags blind review · mutation spot-check |
 | **Transactional rollback** | VM-side git semantics · incremental patches · tiered rollback | tree-hash byte-exact proof |
 | **Context governance** | Guarded compression + state-boundary fact snapshots | Protected zones verbatim · write invalidates reads |
 | **Eval contract** | F2P evergreen guard + P2P two-run intersection | Fresh-water protocol · budget hard cap + downshift |
@@ -95,12 +95,54 @@ python -m venv .venv && .venv\Scripts\pip install -e . pytest ruff
 :: Interactive coding agent (API key in .env)
 .venv\Scripts\litmus.exe
 
-:: Headless one-shot (no human in the loop): run to completion, exit code 0/1/130, token report
+:: Headless one-shot (no human in the loop): governance ON by default (air-gapped
+:: verify + three-state verdict + rollback proof); --raw escapes explicitly; exit 0/1/130
 .venv\Scripts\litmus.exe -p "fix the leap year bug" --yes
 
-:: All 490 tests
+:: All 624 tests
 .venv\Scripts\python.exe -m pytest -q
 ```
+
+REPL commands: `/help`, `/tokens`, `/diff`, `/undo`, `/plan`, `/save`, `quit` to exit. Headless: `litmus -p "task" [--yes]` for CI and automation.
+
+> **Trust boundary note**: litmus walks up from the current directory looking
+> for `.env` (up to your home directory) — only write API key / BASE_URL into
+> `.env` files of directories you trust; when launched from a subdirectory and
+> an upper-level `.env` is loaded, stderr prints the load source.
+
+## 🔀 Dual-Language Support (ADR-035)
+
+The governance layer is language-agnostic (it operates on files + git + an
+event ledger); only the verification world's recipe table is language-bound.
+The Java path mirrors Python: Maven baked-layer image (coordinates as lock) +
+`mvn -o` native offline air-gapped runs + non-root agent + structured surefire
+XML parsing + `.mvn`/golden-test protected surface.
+
+| Scope | Coverage | Status |
+|---|---|---|
+| **Python** | 10-task set × three-arm ablation, 40 task-runs | Eval-numbers scope (all data in this README) |
+| **Java** | minijava fixture three-scenario real-container smoke (pass/rollback/recovery all green) | Pipeline scope (no ablation numbers — collection is a separate decision) |
+
+```bat
+:: Java support (optional dependency + smoke script)
+pip install -e .[java]
+.venv\Scripts\python.exe -X utf8 evals\t63_java_smoke.py
+```
+
+**Honest boundaries**: v1 locks single-module Maven + standard layout + JUnit5
+(Gradle/multi-module in backlog); the Java business entry is wired with the
+tiered governance rollout (detection → stack bake → `-p` takeover, ADR-036).
+
+> **Tiered governance (ADR-036, audit P0 delivered)**: `litmus -p` defaults to
+> **governance takeover** — cwd language detection (pyproject→Python stack /
+> pom.xml→Java stack) → repo bake → baseline capture (two-run intersection of
+> the full suite; baseline-red set exempted) → six-state loop → air-gapped
+> verify → three-state verdict + four anti-cheat gates + rollback proof. The
+> REPL stays light; `/task <one-line task>` escalates explicitly; `--raw`
+> escapes explicitly. **Explicit degradation, never silent**: no verifiable
+> repo / Docker unreachable → banner + raw fallback; repo without stable green
+> tests → anti-cheat-only verdict (banner suggests adding tests first).
+> `--demo` is an offline scripted demo of the six-state machine.
 
 ## 🔬 30-Minute Minimal Demo
 
@@ -150,6 +192,19 @@ Three arms, 40 task-runs (10 real OSS bugs, deepseek-flash, temperature=0): ON g
 
 **Boundaries (built-in honesty)**: 10 tasks, single model, 40 task-runs — deliberate trade-off under budget cap; cross-model generalization and larger scale **not run**. Governance value is more visible on weaker models (OFF fake-success 60%); gate value on stronger models untested.
 
+### 🧠 Memory Ablation v2 (ADR-031, 20 task-runs, ¥4.72)
+
+mem arm (family memory replay) ×10 tasks ×2 rounds, baseline = ON arm same methodology:
+
+| Metric | ON (no memory) | MEM (memory replay) |
+|---|---|---|
+| Best of two rounds | 7/10 | **7/10 (parity)** |
+| Round-to-round flips | 4/10 | **2/10 (halved)** |
+| Repair-round average | 1.30 | **0.75 (−42%)** |
+| First-round direct pass | 4/10 | **6/10** |
+
+**How to read it**: success rate is capped by task difficulty (click/dateutil/tblib were unfixable by the flash model in every arm — 7/10 is the ceiling). Memory's value is not "fixing more" but **"fixing faster and steadier"**: the validators triplets needed r2 repair turnarounds on ON (repair 2/0), while the mem arm **passed first-round with zero repairs** (family-shared pit memory hit); minidate's r1→r2 flip was stabilized by memory. Honest notes: version drift (mem ran on current code, ON is the T6.2-era ledger — python eval-path verdict semantics unchanged); intra-family leakage is design semantics (validators quadruplets share pits); single model, n=10 — directional evidence. Artifact: `evals/ablation-results-v2.json`.
+
 ## 🐛 Real Bugs Caught by the Evaluation Itself
 
 | Defect | How Found | Impact |
@@ -178,18 +233,21 @@ src/litmus/
 ├── recovery.py         # Crash consistency (two-phase · reconciler · task lock)
 ├── transactions.py     # Transactional rollback (worktree + tree hash)
 ├── regression.py       # Regression task definition & dual-list collection
+├── business.py         # Business mode (tiered governance entry: -p takeover + /task, ADR-036)
 ├── strategy.py         # Strategy artifacts & double gates
-└── ...                 # 49 files total (incl. tools/web.py, tools/gh.py, guards.py, mcp_server.py)
+├── verifstack.py       # Verification-stack recipe table (language adapters: python/java)
+└── ...                 # 51 files total (incl. business.py, verifstack.py, tools/web.py, guards.py, mcp_server.py)
 ```
 
 <details>
-<summary>All 49 modules</summary>
+<summary>All 51 modules</summary>
 
 | Module | Responsibility |
 |---|---|
 | `agent.py` | Main loop (four gates · parallel dispatch) |
 | `anticheat.py` | Four anti-cheat gates |
 | `bm25search.py` | BM25 error-locating retrieval (data-triggered) |
+| `business.py` | Business mode (tiered governance entry: `-p` takeover + `/task`, ADR-036) |
 | `checkpoints.py` | Session-level undo (/undo) |
 | `cli.py` | Interactive REPL + headless one-shot (`-p`) |
 | `config.py` | Configuration (.env + env vars) |
@@ -199,7 +257,7 @@ src/litmus/
 | `events.py` | JSONL event ledger |
 | `freshness.py` | Write invalidates reads |
 | `guards.py` | Credential path guard / URL egress check / persistence redaction (ADR-030) |
-| `governed_runner.py` | Assembly root (governance end-to-end integration) |
+| `governed_runner.py` | **Assembly root** (governance end-to-end integration) |
 | `hooks.py` | User script hooks |
 | `llm.py` | LLM communication layer |
 | `mcp.py` | MCP client |
@@ -218,6 +276,7 @@ src/litmus/
 | `styleprofile.py` | Style profile (dark launch) |
 | `taskrunner.py` | Task executor |
 | `transactions.py` | Transactional rollback |
+| `verifstack.py` | Verification-stack recipe table (language adapters: python/java, ADR-035) |
 | `verifier.py` | Three-state verifier |
 | `tools/` | Tool suite (bash/edit/read/write/grep/glob/todo/agent/web_fetch/web_search/gh_issue/gh_ci/gh_pr_create/mtimetrack) |
 </details>

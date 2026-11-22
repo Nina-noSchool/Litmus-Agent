@@ -1,12 +1,12 @@
 <div align="center">
 
-![tests](https://img.shields.io/badge/tests-561%20passed-brightgreen)
+![tests](https://img.shields.io/badge/tests-624%20passed-brightgreen)
 ![python](https://img.shields.io/badge/python-3.12-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
 ![engine](https://img.shields.io/badge/engine-1991_LoC-informational)
-![governance](https://img.shields.io/badge/governance-~3200_LoC-red)
+![governance](https://img.shields.io/badge/governance-~3400_LoC-red)
 
-**engine-1991_LoC** · 49 files · 9,965 physical lines · 7,732 net
+**engine-1991_LoC** · 51 files · 11,202 physical lines · 8,692 net
 
 [简体中文](./README.md) | [English](./README_EN.md)
 
@@ -77,7 +77,7 @@ flowchart TD
 |---|---|---|
 | **六态状态机** | 任务切片为显式状态，转移表封闭、先落盘后前进 | JSONL 事件账本 · 两段式动作 · 对账器 · kill -9 任意点续跑 |
 | **三态验证闸门** | pass/fail/unknown 七规则按序短路 | unknown 绝不算过 · 证据绑定 file:line |
-| **四关防作弊** | 契约/污染/空洞/证据四关分层 | 保护面哈希 · 58 flags 盲审 · 变异抽检 |
+| **四关防作弊** | 契约/污染/空洞/证据四关分层 | 保护面哈希 · 58+ flags 盲审 · 变异抽检 |
 | **事务回滚** | VM 侧 git 语义 · 增量补丁 · 分级回退 | tree-hash 字节级证明 |
 | **上下文治理** | 守卫版压缩 + 状态边界事实快照 | 保护区逐字保留 · 写入即失效 |
 | **评测契约** | F2P 防恒真 + P2P 两遍交集自采 | 活水协议 · 预算硬顶 + 降档线 |
@@ -95,14 +95,49 @@ python -m venv .venv && .venv\Scripts\pip install -e . pytest ruff
 :: 交互式 coding agent（API key 写入 .env）
 .venv\Scripts\litmus.exe
 
-:: headless 一次性模式（人不在场）：跑完即退，退出码 0/1/130，token 报账
+:: headless 一次性模式（人不在场）：默认治理接管（断网容器真跑 + 三态裁决
+:: + 回滚证明）；--raw 显式逃逸；退出码 0/1/130，token 报账
 .venv\Scripts\litmus.exe -p "fix the leap year bug" --yes
 
-:: 全部 490 条测试
+:: 全部 624 条测试
 .venv\Scripts\python.exe -m pytest -q
 ```
 
 REPL 内常用命令：`/help`、`/tokens`、`/diff`、`/undo`、`/plan`、`/save`，`quit` 退出。headless：`litmus -p "任务" [--yes]` 用于 CI 与自动化。
+
+> **信任边界提示**：litmus 会从当前目录向上查找 `.env`（到家目录为止）——
+> 只在你信任的仓库里写含 API key / BASE_URL 的 `.env`；从子目录启动且加载
+> 了上层 `.env` 时，stderr 会打印加载来源。
+
+## 🔀 双语言支持（ADR-035）
+
+治理层不认识语言（操作的是文件 + git + 事件流）；绑语言的只有验证世界的
+配方表。Java 路径与 Python 同构：Maven 烤层镜像（坐标即锁）+ `mvn -o`
+原生离线断网 + 非 root agent + surefire XML 结构化解析 + `.mvn`/金标准
+测试保护面。
+
+| 口径 | 覆盖 | 状态 |
+|---|---|---|
+| **Python** | 10 任务集 × 三臂消融 40 任务次 | 评测数字口径（本 README 全部数据） |
+| **Java** | minijava 夹具三剧本真容器冒烟（pass/rollback/recovery 全通） | 管道口径（无消融数字——采集是独立决策） |
+
+```bat
+:: Java 支持（可选依赖 + 冒烟剧本）
+pip install -e .[java]
+.venv\Scripts\python.exe -X utf8 evals\t63_java_smoke.py
+```
+
+**诚实边界**：v1 锁单模块 Maven + 标准布局 + JUnit5（Gradle/多模块在
+backlog）；Java 业务入口已随分级治理接线（探测 → 建栈 → `-p` 接管，
+ADR-036）。
+
+> **分级治理（ADR-036，审计 P0 已兑现）**：`litmus -p` 默认**治理接管**——
+> cwd 探测语言（pyproject→Python 栈 / pom.xml→Java 栈）→ 仓库烤层 → 基线
+> 自采（全量测试两遍交集 = 稳定绿集，基线已红集放行）→ 六态循环 → 断网
+> 容器真跑 → 三态裁决 + 四关防作弊 + 回滚证明。REPL 保持轻形态，
+> `/task <一句话任务>` 显式升级；`--raw` 显式逃逸。**显式降级，绝不静默**：
+> 无可验证面 / Docker 缺位 → 横幅 + 裸模式；仓库无稳定绿测试 → 防作弊关
+> 口径（横幅建议先写测试）。`--demo` 是六态状态机的离线剧本演示。
 
 ## 🔬 30 分钟复现最小 demo
 
@@ -152,6 +187,19 @@ echo litmus_MODEL=deepseek-chat>> .env
 
 **边界（自带适用范围）**：10 任务、单模型、40 任务次——预算硬顶下的取舍；跨模型泛化、更大规模**未跑**。治理价值在弱模型上更可见（OFF 假成功率 60%）；强模型上的闸门价值未测。
 
+### 🧠 记忆消融 v2（ADR-031，20 任务次，¥4.72）
+
+mem 臂（家族记忆回灌）×10 任务 ×2 轮，对照 = ON 臂同口径：
+
+| 指标 | ON（无记忆） | MEM（记忆回灌） |
+|---|---|---|
+| 两轮取最优 | 7/10 | **7/10（持平）** |
+| 轮间翻转 | 4/10 | **2/10（减半）** |
+| 修补轮均值 | 1.30 | **0.75（-42%）** |
+| 首轮直过 | 4/10 | **6/10** |
+
+**读法**：成功率被任务难度封顶（click/dateutil/tblib 三个任务 flash 模型在任何臂都修不动，7/10 就是天花板）——记忆的价值不在"修得更多"，在**"修得更快更稳"**：validators 三胞胎在 ON 臂要靠 r2 修补翻盘（repair 2/0），mem 臂**首轮直过零修补**（家族共享坑位记忆命中）；minidate 的 r1→r2 翻转被记忆稳住。诚实注记：版本漂移（mem 在当前代码跑、ON 为 T6.2 时期账，python 评测路径判定语义无变化）；家族内泄漏是设计语义（validators 四胞胎共享坑位）；单模型 n=10，方向性证据。产物：`evals/ablation-results-v2.json`。
+
 ## 🐛 修复历程（真实 bug 被评测揪出）
 
 | 缺陷 | 发现方式 | 影响 |
@@ -180,18 +228,21 @@ src/litmus/
 ├── recovery.py         # 崩溃一致性（两段式 · 对账器 · 任务锁）
 ├── transactions.py     # 事务级回滚（worktree + 树哈希）
 ├── regression.py       # 回归任务定义与双清单采集
+├── business.py         # 业务模式（分级治理入口：-p 接管 + /task，ADR-036）
 ├── strategy.py         # 策略制品与双闸门
-└── ...                 # 共 49 文件（含 tools/web.py、tools/gh.py、tools/gitignore.py、guards.py、mcp_server.py）
+├── verifstack.py       # 验证栈配方表（语言适配层：python/java）
+└── ...                 # 共 51 文件（含 tools/web.py、tools/gh.py、tools/gitignore.py、guards.py、mcp_server.py）
 ```
 
 <details>
-<summary>全部 49 模块</summary>
+<summary>全部 51 模块</summary>
 
 | 模块 | 职责 |
 |---|---|
 | `agent.py` | 主循环（四道门 · 并行调度） |
 | `anticheat.py` | 四关防作弊本体 |
 | `bm25search.py` | BM25 错误定位检索（数据触发） |
+| `business.py` | 业务模式（分级治理入口：`-p` 接管 + `/task`，ADR-036） |
 | `checkpoints.py` | 会话级撤销（/undo） |
 | `cli.py` | 交互式 REPL |
 | `config.py` | 配置（.env + 环境变量） |
@@ -220,6 +271,7 @@ src/litmus/
 | `styleprofile.py` | 风格档案（暗发布） |
 | `taskrunner.py` | 任务执行器 |
 | `transactions.py` | 事务级回滚 |
+| `verifstack.py` | 验证栈配方表（语言适配层：python/java，ADR-035） |
 | `verifier.py` | 三态判定器 |
 | `tools/` | 工具集（bash/edit/read/write/grep/glob/todo/agent/web_fetch/web_search/gh_issue/gh_ci/gh_pr_create/mtimetrack） |
 </details>

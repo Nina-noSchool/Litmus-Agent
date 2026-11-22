@@ -8,10 +8,13 @@ from pathlib import Path
 # _load_dotenv: 从当前目录逐级向上加载 .env，直到家目录为止
 def _load_dotenv():
     """从当前目录向上逐级查找并加载 .env，直到家目录。"""
+    import sys
+
     from dotenv import load_dotenv
 
     # 先找当前目录，再逐级向上找到家目录为止
     env_path = Path(".env")
+    walked_up = False
     if not env_path.exists():
         cur = Path.cwd()
         home = Path.home()
@@ -19,9 +22,24 @@ def _load_dotenv():
             candidate = cur / ".env"
             if candidate.exists():
                 env_path = candidate
+                walked_up = True
                 break
             cur = cur.parent
     load_dotenv(env_path, override=False)
+    # 产品级安全（审计 2026-11-22 第二轮）：向上查到的 .env 若定义 API 端点/
+    # 密钥，显式报来源——不可信仓库可借 walk-up 篡改 base_url 导致密钥外传
+    # （override=False 只保证真实环境变量优先，挡不住"用户没设、仓库设了"）
+    if walked_up and env_path.exists():
+        try:
+            text = env_path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return
+        if any(k in text for k in ("litmus_BASE_URL", "litmus_API_KEY", "OPENAI_API_KEY", "DEEPSEEK_API_KEY")):
+            print(
+                f"[config] loaded .env from {env_path.resolve()} (walk-up) — it can set "
+                "litmus_BASE_URL/API key; make sure you trust this directory",
+                file=sys.stderr,
+            )
 
 
 @dataclass

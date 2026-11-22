@@ -1,12 +1,18 @@
-"""ADR-031 消融实验臂驱动：记忆注入 ON 臂 ×10 任务（对照 = T6.2 ON r1 账本）。
+"""ADR-031 消融实验臂驱动：记忆注入 ON 臂 ×10 任务（对照 = T6.2 ON 臂账本）。
 
 复用 t62_eval 的机器（模型锁/夹具表/成本核算/断点续跑/预算闸门）；接线
 ADR-024 记忆：每单元前 card_for → memory_card 参数（MEMORY 保护区注入），
-scrutiny_for → 加严参数（v1 范围：mutation_runner 留空——触发留账，效果
-留档未测）。账本独立 `ablation-results.json`，不污染 T6.2 口径。
+scrutiny_for → 加严参数（v1/v2 范围：mutation_runner 留空——触发留账，效果
+留档未测）。
+
+- `python evals/ablate_run.py`：v1 口径（单轮 r1，账本 ablation-results.json）；
+- `python evals/ablate_run.py --v2`（ADR-031 v2）：双轮 r1/r2 全部在当前代码
+  上重跑，独立账本 `ablation-results-v2.json`，与 T6.2 ON 臂**同口径对照**
+  （两轮取最优 + 轮间翻转率）——python 过滤的回归哈希保证 minijava（java
+  冒烟夹具，ADR-036）不入指纹、不入单元表（python 口径分账）。
 
 前置：`python evals/materialize_memory.py` 先物化（零 token）。
-用法：`python evals/ablate_run.py [task_id 前缀 ...]`——需容器 + API key。
+需容器 + API key；按账本断点续跑，--flags 不进前缀过滤。
 """
 
 import json
@@ -28,7 +34,6 @@ from litmus.memory import FailureRepairPair, MemoryStore
 from litmus.regression import load_tasks
 
 HERE = Path(__file__).resolve().parent
-LEDGER = HERE / "ablation-results.json"
 MEMORY_DIR = HERE / "memory"
 
 
@@ -53,7 +58,7 @@ def _run_on_mem(task, fixture, image, llm, store, memory_card, scrutiny):
         max_repair_rounds=MAX_REPAIR_ROUNDS,
         memory_card=memory_card or "",
         scrutiny=scrutiny,
-        mutation_runner=None,  # 消融 v1 范围：触发留账，效果留档未测（ADR-031⑤）
+        mutation_runner=None,  # 消融范围：触发留账，效果留档未测（ADR-031⑤）
     )
     gr.run(task.issue_text)
     verdict = gr.last_verdict.outcome if gr.last_verdict else "no-verdict"
@@ -79,10 +84,12 @@ def _record_repair_pair(store, task, gr, reg: str, family_fp: str) -> str | None
     if gr.repair_rounds <= 0 or gr.last_fail_verdict is None:
         return None
     fail = gr.last_fail_verdict
-    fail_tests = [t for t in fail.tests if t.outcome == "fail"]
-    if fail_tests:
-        t = fail_tests[0]
-        failure_summary = f"{t.name}: {(t.message or '')[:120]}"
+    # 翻盘前证据从 Verdict.evidence 取（Verdict 不携带 tests——runner 只留
+    # 最后一次 run；v2 消融实测：fail.tests AttributeError，pair 从未入库）
+    if fail.evidence:
+        ref = fail.evidence[0]
+        loc = f"{ref.file}:{ref.line}" if ref.line else (ref.file or "?")
+        failure_summary = f"{loc}: {ref.excerpt[:120]}"
     else:
         failure_summary = f"F2P not flipped (flags: {len(fail.anti_cheat.flags)})"
     error_class = "verification_env_error" if fail.outcome == "unknown" else "edit_error"
@@ -103,6 +110,11 @@ def main() -> int:
     assert cfg.model == MODEL_LOCK, f"MODEL LOCK VIOLATED: {cfg.model!r}"
     assert cfg.api_key, ".env missing litmus_API_KEY"
 
+    argv = sys.argv[1:]
+    v2 = "--v2" in argv
+    ledger_path = HERE / ("ablation-results-v2.json" if v2 else "ablation-results.json")
+    only = [a for a in argv if not a.startswith("--") and a != "-"]
+
     store = MemoryStore(MEMORY_DIR)
     assert store.incidents(), "memory store empty — run `python evals/materialize_memory.py` first"
 
@@ -114,14 +126,17 @@ def main() -> int:
             if t.task_id == tid:
                 tasks[tid] = (t, fx, img)
 
-    prev = json.loads(LEDGER.read_text(encoding="utf-8")) if LEDGER.exists() else {}
+    prev = json.loads(ledger_path.read_text(encoding="utf-8")) if ledger_path.exists() else {}
     done_ids = {u["unit"] for u in prev.get("units", [])}
     carried = float(prev.get("budget", {}).get("real_total", 0.0))
     results = list(prev.get("units", []))
     budget = {"real_total": carried}
 
-    units = [f"mem/{t.task_id}/r1" for t in load_tasks(HERE)]
-    only = [a for a in sys.argv[1:] if a != "-"]
+    rounds = ("r1", "r2") if v2 else ("r1",)
+    # 单元 = t62.TASKS（恰好 10 个 python 任务）——load_tasks 会把 java 冒烟
+    # 任务（minijava-001）也装进来，而它的镜像/夹具不在消融表里（v2 实测
+    # KeyError）；ADR-031 是 python 口径，java 消融另案
+    units = [f"mem/{tid}/{r}" for r in rounds for (tid, _, _) in t62.TASKS]
 
     for unit in units:
         if only and not any(unit.startswith(p) for p in only):
@@ -129,6 +144,7 @@ def main() -> int:
         if unit in done_ids:
             continue
         tid = unit.split("/")[1]
+        rnd = unit.split("/")[2]
         if budget["real_total"] >= cfg.eval_budget_cap:
             print(f"[budget] cap ¥{cfg.eval_budget_cap} reached — ablation stopped")
             break
@@ -164,7 +180,7 @@ def main() -> int:
         cost = _real_cost(hit, pt, ct)
         budget["real_total"] += cost
         entry = {
-            "unit": unit, "arm": "mem", "task_id": tid, "round": "r1",
+            "unit": unit, "arm": "mem", "task_id": tid, "round": rnd,
             "error": error, "wall_seconds": round(wall, 1),
             "prompt_tokens": pt, "completion_tokens": ct, "cache_hit_tokens": hit,
             "cost_yuan_real": round(cost, 4), "budget_real_total": round(budget["real_total"], 4),
@@ -173,14 +189,15 @@ def main() -> int:
             **detail,
         }
         results.append(entry)
-        LEDGER.write_text(
+        ledger_path.write_text(
             json.dumps({"units": results, "budget": budget}, ensure_ascii=False, indent=1),
             encoding="utf-8",
         )
-        print(f"[run] {unit}: {json.dumps({k: v for k, v in entry.items() if k in ('gate_verdict', 'error', 'cost_yuan_real', 'memory_card_chars')}, ensure_ascii=False)}")
+        print(f"[run] {unit}: {json.dumps({k: v for k, v in entry.items() if k in ('gate_verdict', 'error', 'cost_yuan_real', 'memory_card_chars')}, ensure_ascii=False)}", flush=True)
 
-    print(f"[done] units={len(results)}/10 budget=¥{budget['real_total']:.3f}")
-    print("[compare] 对照臂 = T6.2 ON r1（eval-results.json）——报告由 report 阶段生成")
+    total_units = len(t62.TASKS) * len(rounds)
+    print(f"[done] units={len(results)}/{total_units} budget=¥{budget['real_total']:.3f} ledger={ledger_path.name}", flush=True)
+    print("[compare] 对照臂 = T6.2 ON r1/r2（eval-results.json，两轮取最优同口径）——报告由 report 阶段生成", flush=True)
     return 0
 
 

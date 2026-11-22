@@ -31,9 +31,12 @@ EXPECTED_REG = "164fc0024f0e4c29"  # T6.2 账本归档值——复算不符即�
 
 
 def _reg_hash(tasks_dir: Path) -> str:
-    """与 t62_eval._regression_hash 同算法：排序后的任务 JSON 名+字节流。"""
+    """与 t62_eval._regression_hash 同算法（python 口径，ADR-036）：排序后的
+    python 任务 JSON 名+字节流——java 冒烟夹具不入指纹，T6.2 归档值保持稳定。"""
     h = hashlib.sha256()
     for f in sorted(Path(tasks_dir).glob("*.json")):
+        if json.loads(f.read_text(encoding="utf-8")).get("language", "python") != "python":
+            continue
         h.update(f.name.encode())
         h.update(f.read_bytes())
     return h.hexdigest()[:16]

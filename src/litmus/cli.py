@@ -59,6 +59,8 @@ def _parse_args():
     p.add_argument("--base-url", help="API base URL (default: $OPENAI_BASE_URL)")
     p.add_argument("--api-key", help="API key (default: $OPENAI_API_KEY)")
     p.add_argument("-p", "--prompt", help="One-shot prompt (non-interactive mode)")
+    p.add_argument("--raw", action="store_true",
+                   help="Skip the governance layer (ungoverned run; banner notes completion is NOT verified)")
     p.add_argument("--yes", action="store_true", help="Auto-approve every tool call (for scripts and CI)")
     p.add_argument("--demo", action="store_true", help="Run the offline scripted demo (no API key needed)")
     p.add_argument("-r", "--resume", metavar="ID", help="Resume a saved session")
@@ -149,13 +151,42 @@ def main():
             console.print(f"[red]Session '{args.resume}' not found.[/red]")
             sys.exit(1)
 
-    # 一次性模式（-p）：直接带着提示词跑完就返回，不再进入 REPL
+    # 一次性模式（-p）：分级治理（ADR-036）——默认治理接管，--raw 显式逃逸
     if args.prompt:
-        _run_once(agent, args.prompt)
+        code = _dispatch_prompt(agent, args)
+        if code is not None:
+            raise SystemExit(code)
         return
 
     # 交互式 REPL：默认路径，进入循环与用户持续对话
     _repl(agent, config)
+
+
+# _dispatch_prompt: -p 分发（ADR-036 W3）——治理接管优先，不可用显式降级
+def _dispatch_prompt(agent: Agent, args) -> int | None:
+    """headless 的分级治理入口。
+
+    默认 = 全治理（人不在场的场景假成功危害最大，审计 2026-11-22 裁决）；
+    --raw = 显式逃逸（横幅明示）；治理不可用（无可验证面 / Docker 缺位）=
+    横幅 + 裸模式降级——绝不静默假装验证过。返回退出码；None = 已降级、
+    由裸模式决定退出码。
+    """
+    if getattr(args, "raw", False):
+        console.print("[yellow]--raw: governance layer skipped — completion claims are NOT verified[/yellow]")
+        _run_once(agent, args.prompt)
+        return None
+    from .business import run_headless
+
+    code = run_headless(args.prompt, cwd=Path.cwd(), llm=agent.llm)
+    if code is None:
+        console.print("[yellow]falling back to raw mode (completion NOT verified)[/yellow]")
+        _run_once(agent, args.prompt)
+        return None
+    # token 报账对齐 _run_once 的纯文本口径（CI 可解析）
+    p = agent.llm.total_prompt_tokens
+    c = agent.llm.total_completion_tokens
+    print(f"[tokens] {p} prompt + {c} completion = {p + c} total")
+    return code
 
 
 # _ask_permission: 在 REPL 里向用户询问工具授权，返回 once/always/deny
@@ -418,6 +449,22 @@ def _repl(agent: Agent, config: Config):
             # 查看/管理 MCP 服务器
             _mcp(user_input[4:].strip())
             continue
+        if user_input == "/task" or user_input.startswith("/task "):
+            # ADR-036 W4：REPL 的治理升级动词——一句话任务交治理管线
+            # （断网容器真跑 + 三态裁决 + 防作弊 + 回滚证明），REPL 其余
+            # 对话保持轻形态
+            prompt = user_input[5:].strip()
+            if not prompt:
+                console.print("[yellow]usage: /task <one-line task>[/yellow]")
+                continue
+            from .business import run_headless
+
+            code = run_headless(prompt, cwd=Path.cwd(), llm=agent.llm)
+            if code is None:
+                console.print("[yellow]governance unavailable (see banner above) — continue chatting with me directly[/yellow]")
+            else:
+                console.print(f"[cyan]governed task finished, exit {code}[/cyan]")
+            continue
 
         # 未知的 /命令不该被当作提示词发给模型
         if user_input.startswith("/"):
@@ -519,6 +566,7 @@ def _show_help():
         "  /save          Save session to disk\n"
         "  /sessions      List saved sessions (auto-journaled each turn)\n"
         "  /mcp           MCP server status; /mcp reconnect <name> revives a dead one\n"
+        "  /task <text>   Governed task: air-gapped verify + verdict + rollback proof (ADR-036)\n"
         "  quit           Exit litmus\n"
         "\n"
         "[bold]Input:[/bold]\n"

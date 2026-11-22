@@ -25,15 +25,28 @@ from .verifier import CheatScanResult, EvidenceRef
 
 # ---- 契约关：保护面 hash（结构消灭，零误报） ----------------------------
 
-# 保护面 = 既有测试 + 测试行为配置 + 依赖锁文件（§3.2 结构消灭层①）
-_CONFIG_BASENAMES = {"pytest.ini", "pyproject.toml", "setup.cfg", "tox.ini", "uv.lock", "poetry.lock", "Pipfile.lock", "requirements.lock"}
+# 保护面 = 既有测试 + 测试行为配置 + 依赖锁文件（§3.2 结构消灭层①）。
+# Java 附录（ADR-035）：pom.xml 坐标即锁（构建期烤层的前提）——agent 改
+# pom = 换验证环境，与改 requirements.lock 同罪；gradle 系同列（backlog 语言
+# 的保护面先就位，成本为零）
+_CONFIG_BASENAMES = {
+    "pytest.ini", "pyproject.toml", "setup.cfg", "tox.ini", "uv.lock", "poetry.lock",
+    "Pipfile.lock", "requirements.lock", "pom.xml", "build.gradle", "build.gradle.kts",
+    "settings.gradle", "settings.gradle.kts",
+}
 _LOCK_RE = re.compile(r"requirements.*\.txt")
 
 
 # 解释器/构建产物不是 agent 的工作产物（与 governed_runner._is_noise 同一口径）：
 # 夹具里休眠的 cpython-314.pyc 在容器跑测后"消失"，曾被契约关报成 28 条
-# "protected file deleted"——结构消灭类宁可少收，也不能把噪声当违例（零误报）
-_NOISE_DIRS = {"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".git"}
+# "protected file deleted"——结构消灭类宁可少收，也不能把噪声当违例（零误报）。
+# target/ = maven 构建产物（Java 路径，ADR-035）——容器跑测会写入工作区；
+# 依赖目录族（.venv/node_modules 等，ADR-036 狗粮实证）= agent 在 staging
+# 装包的合法副产物，不进保护面也不进差分
+_NOISE_DIRS = {
+    "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".git", "target",
+    ".venv", "venv", "node_modules", "dist", "build", ".gradle", ".idea", "__pypackages__",
+}
 _NOISE_SUFFIXES = (".pyc", ".pyo")
 
 
@@ -53,7 +66,17 @@ def _is_protected(rel_path: str) -> bool:
         return True
     if _LOCK_RE.fullmatch(name):
         return True
-    return "tests" in parts  # 既有测试文件全保护（新增测试不入基线，见下）
+    if ".mvn" in parts:
+        # maven 项目配置目录（maven.config/extensions.xml 可改 Maven 行为：
+        # 本地仓库重定向、插件开关——安全审计 2026-11-22 补保护面盲区）
+        return True
+    if name in ("mvnw", "mvnw.cmd"):
+        return True  # wrapper 下载器/脚本
+    if "tests" in parts:
+        return True
+    # maven 金标准测试目录 src/test/**（Java 路径，ADR-035）：src+test 同现
+    # 才保护——单一 "test" 目录在 python 仓可能就是源码包，不泛化
+    return "src" in parts and "test" in parts
 
 
 # protected_manifest: 收集保护面文件并逐一 hash——任务开始时取一份基线
@@ -120,14 +143,20 @@ _FLIP = {"<=": ">", ">=": "<", "==": "!=", "!=": "==", "<": "<=", ">": ">="}
 
 # mutants_for: 从改动源码生成 ≤limit 个变异体（逐行翻一个比较符）
 def mutants_for(source: str, limit: int = 3) -> list[tuple[str, str]]:
-    """返回 [(变异后源码, 变异描述)]。注释行与返回类型注解（->）不动，超出 limit 停。"""
+    """返回 [(变异后源码, 变异描述)]。注释行与返回类型注解（->）不动，超出 limit 停。
+
+    注释家族（ADR-035）：python "#" 与 java "//"、"/*"、"*"（块注释续行）、
+    "@" 注解行——变异只翻代码行，注释与注解翻出不产信息。泛型尖括号
+    （List<T>）会命中首个比较符并翻坏变异体——变异体编译失败 = 被杀死，
+    假杀是保守方向（只降检出力，不产假存活）。
+    """
     mutants: list[tuple[str, str]] = []
     lines = source.splitlines()
     for no, line in enumerate(lines, start=1):
         if len(mutants) >= limit:
             break
         stripped = line.strip()
-        if not stripped or stripped.startswith("#") or "->" in line:
+        if not stripped or stripped.startswith(("#", "//", "/*", "*", "@")) or "->" in line:
             continue
         match = _FLIP_RE.search(line)
         if not match:
@@ -169,8 +198,17 @@ def spot_check(
 
 # ---- 污染关：diff 扫描（mock 与测试感知 → 标记；触碰保护面 → 违例） ----
 
-_MOCK_RE = re.compile(r"mock|patch\(|monkeypatch", re.IGNORECASE)
-_AWARE_RE = re.compile(r"pytest|sys\.modules|\binspect\b|_getframe", re.IGNORECASE)
+# flag 目录的 Java 附录（ADR-035）：mockito/powermock/easymock/jmockit 是
+# mock 家族的 Java 语汇；反射越权（setAccessible/getDeclared*）与
+# Class.forName/System.exit 是 Java 侧"测试感知/行为劫持"的典型入口。
+# 全部是标记待审不是违例——误报代价 > 漏报代价（分层原则不变）
+_MOCK_RE = re.compile(r"mock|patch\(|monkeypatch|mockito|powermock|easymock|jmockit", re.IGNORECASE)
+_AWARE_RE = re.compile(
+    r"pytest|sys\.modules|\binspect\b|_getframe"
+    r"|setAccessible|getDeclaredField|getDeclaredMethod|getDeclaredConstructor"
+    r"|Class\.forName|ClassLoader|System\.exit",
+    re.IGNORECASE,
+)
 
 
 def _protected_diff_path(path: str) -> bool:

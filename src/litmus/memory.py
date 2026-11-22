@@ -11,10 +11,14 @@
   拒收**（防失效记忆从旧事件或派生路径被重新推导回来注入——追加式存储
   没有失效机制等于一个会缓慢投毒的记忆）；
 - **封闭分类 + JSONL 单一存储**：error_class 限五值枚举（六域归因对齐，
-  permission_error 为 v2.5 预留）；存储 = pairs/feedback/tombstones 三个
-  JSONL，无 SQLite、无向量检索、无知识图谱——检索 = 错误类别 + 关键词
-  过滤（确定性，事件级重放不受影响）；条目封顶 200，超限淘汰最旧（淘汰
-  即墓碑：移入 tombstones.jsonl，账不消失）。
+  permission_error 为 v2.5 预留）；存储 = pairs/feedback/tombstones/demotions
+  四本 JSONL（+ incidents/modes 事件账），无 SQLite、无向量库、无知识图谱。
+  检索双通道：**exact**（类别 + 关键词硬过滤）与 **ranked**（BM25 同类别
+  加成）——都是账本上的纯函数（确定性可重放，事件级重放不受影响）；
+  条目封顶 200，超限淘汰最旧（淘汰即墓碑：移入 tombstones.jsonl，账不消失）。
+  对照 Mem0/Letta/Graphiti 的取舍：记忆写入是物化不是抽取（证据本是结构化
+  事件），时效用世界树/文件哈希内容寻址而不是时间戳——审计优先的架构裁决
+  不是能力缺口（ADR-014）。
 
 feedback 类型（正/负都记）：只记负反馈会让 agent 过度谨慎、偏离已验证的
 好方向；同受 no-self-echo 与条目上限约束。模型可见字符串英文（ADR-016）。
@@ -27,13 +31,15 @@ import json
 import os
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field
+from rank_bm25 import BM25Okapi
 
 from .ctxgov import estimate_tokens
 from .events import Event, StateStore
+from .guards import redact as _guard_redact
 
 __all__ = [
     "ERROR_CLASSES",
@@ -44,6 +50,8 @@ __all__ = [
     "MemoryStore",
     "ModeRecord",
     "ScrutinyBoost",
+    "default_authority_check",
+    "digest_files",
     "entry_key",
     "incident_key",
     "inject_for_plan",
@@ -115,8 +123,9 @@ def entry_key(pair: FailureRepairPair) -> str:
 
 
 def render_pair(pair: FailureRepairPair) -> str:
-    """注入形态（T5.2 消费）：一行经验。"""
-    return f"[{pair.error_class}] {pair.failure_summary} -> {pair.strategy}"
+    """注入形态（T5.2 消费）：一行经验。注入面过 ADR-030 脱敏（ADR-033④）——
+    记忆卡是跨会话的持久注入面，与事件账同防线。"""
+    return _guard_redact(f"[{pair.error_class}] {pair.failure_summary} -> {pair.strategy}")
 
 
 def _append_jsonl(path: Path, obj: dict) -> None:
@@ -159,6 +168,9 @@ class MemoryStore:
         # 与 pairs 共用同一目录与同一 tombstones 账——失效语义全仓一致。
         self._incidents_path = self.dir / "incidents.jsonl"
         self._modes_path = self.dir / "modes.jsonl"
+        # ADR-033②：自我纠错账（demote/redeem 追加式）——反证降级可逆，
+        # 与 tombstone（不可逆、拦复活）语义分离
+        self._demotions_path = self.dir / "demotions.jsonl"
 
     # ---- 读侧 ----
 
@@ -172,6 +184,16 @@ class MemoryStore:
             if isinstance(key, str) and len(key) == 16:
                 keys.add(key)
         return keys
+
+    def _demoted(self) -> set[str]:
+        """当前降级中的条目键（demotions.jsonl 最新动作 = demote）。"""
+        state: dict[str, str] = {}
+        for d in _read_jsonl(self._demotions_path):
+            key = d.get("key", "")
+            action = d.get("action", "")
+            if isinstance(key, str) and key:
+                state[key] = action
+        return {k for k, a in state.items() if a == "demote"}
 
     # ---- 写侧：失败-修复对 ----
 
@@ -261,11 +283,14 @@ class MemoryStore:
         为注入前权威复核（对应仓库/文件/符号仍存在），失败者本次不注入。
         """
         tomb = self._tombstoned()
+        demoted = self._demoted()
         kw = [w.lower() for w in keywords if w]
         scored: list[tuple[int, FailureRepairPair]] = []
         for p in self._active_pairs():
             if entry_key(p) in tomb:
                 continue  # 墓碑拦截
+            if entry_key(p) in demoted:
+                continue  # 自我纠错降级拦截（arbitrate 反证；可逆，redeem 后恢复）
             if p.env_fp != env_fp or p.repo_fp != repo_fp:
                 continue  # 指纹过滤（环境 + 仓库双维度）
             if p.error_class != error_class:
@@ -279,6 +304,59 @@ class MemoryStore:
             scored.append((score, p))
         scored.sort(key=lambda s: (-s[0], -s[1].ts))
         return [p for _, p in scored[:k]]
+
+    def recall_ranked(
+        self,
+        query: str,
+        *,
+        env_fp: str,
+        repo_fp: str,
+        k: int = 5,
+        error_class: str | None = None,
+        authority_check: Callable[[FailureRepairPair], bool] | None = None,
+    ) -> list[tuple[FailureRepairPair, float]]:
+        """BM25 通道（ADR-033③）：类别从硬过滤放宽为 1.5× 同类别加成。
+
+        动机：本任务是 edit_error、相关经验标的是 localization_error 时，
+        exact 通道召回为零——经验的价值不因归因分类法的一个标签而消失。
+        纪律不变量保持：指纹/墓碑/降级过滤强制、BM25 是账本上的纯函数
+        （同账本同查询必出同结果——事件级重放不受影响）。返回 [(pair, score)]
+        按分降序；query 无有效 token 返回空（宁缺不猜）。
+
+        诚实边界：BM25Okapi 的 idf = log((N-n+0.5)/(n+0.5))——词出现在
+        ≥N/2 篇时 idf≤0（log(1)=0），**小账本（条目数少）上 BM25 无区分度
+        ，ranked 通道退化为时间序**。这是数学属性不是缺陷；exact 通道不受
+        影响，规模化的账本（条目 >> 类别数）上 ranked 才有增益。
+        """
+        tomb = self._tombstoned()
+        demoted = self._demoted()
+        candidates: list[FailureRepairPair] = []
+        for p in self._active_pairs():
+            if entry_key(p) in tomb or entry_key(p) in demoted:
+                continue
+            if p.env_fp != env_fp or p.repo_fp != repo_fp:
+                continue
+            if authority_check is not None and not authority_check(p):
+                continue
+            candidates.append(p)
+        q_tokens = _bm25_tokens(query)
+        if not candidates or not q_tokens:
+            return []
+        corpus = []
+        for p in candidates:
+            toks = _bm25_tokens(p.failure_summary + "\n" + p.strategy) or [p.error_class]
+            corpus.append(toks)
+        bm25 = BM25Okapi(corpus)
+        raw = bm25.get_scores(q_tokens)
+        scored = [
+            (
+                float(raw[i]) * (1.5 if (error_class is None or p.error_class == error_class) else 1.0),
+                p,
+            )
+            for i, p in enumerate(candidates)
+        ]
+        scored.sort(key=lambda s: (-s[0], -s[1].ts))
+        return [(p, s) for s, p in scored[:k]]
 
     def recall_feedback(self, polarity: str | None = None) -> list[FeedbackEntry]:
         entries = [FeedbackEntry.model_validate(d) for d in _read_jsonl(self._feedback_path)]
@@ -297,12 +375,15 @@ class MemoryStore:
     # ---- pairs_for（ADR-032：按仓库族取在册 pairs，墓碑过滤） ----
 
     def pairs_for(self, repo_fp: str) -> list[FailureRepairPair]:
-        """该仓库家族的在册失败-修复对（墓碑过滤；供 card_v2 渲染）。"""
+        """该仓库家族的在册失败-修复对（墓碑 + 自我纠错降级过滤；供 card_v2 渲染）。"""
         tomb = self._tombstoned()
+        demoted = self._demoted()
         return [
             p
             for p in self._active_pairs()
-            if p.repo_fp == repo_fp and entry_key(p) not in tomb
+            if p.repo_fp == repo_fp
+            and entry_key(p) not in tomb
+            and entry_key(p) not in demoted
         ]
 
     # ---- ADR-032：卡片 v2（incidents 计数 + pairs 策略行，构造性配额） ----
@@ -339,7 +420,7 @@ class MemoryStore:
             "(world tree changed since last incident; background only, "
             "not grounds for any verdict):"
             if stale
-            else "[MEMORY] gate-verified history for this repo "
+            else "[MEMORY] gate-verified incident history for this repo "
             f"(tree {max(incidents, key=lambda i: i.ts).tree_hash[:12] if incidents else 'n/a'}):"
         )
 
@@ -354,7 +435,7 @@ class MemoryStore:
             "note: incidents are gate-produced evidence (never agent self-report); "
             "unknown is never a pass."
         )
-        return "\n".join(lines)
+        return _guard_redact("\n".join(lines))
 
     # ---- ADR-024：闸门事件（情景记忆）----
 
@@ -415,23 +496,43 @@ class MemoryStore:
         """仓库卡：该仓库的闸门事件史（新鲜度降级由 render_incident_card 负责）。"""
         return render_incident_card(self.incidents(repo_fp), current_tree)
 
-    def scrutiny_for(self, repo_fp: str, current_tree: str) -> ScrutinyBoost | None:
-        """加严回灌（单向阀出口）：仅当存在与当前世界树一致的 fail/unknown 事件。
+    def scrutiny_for(
+        self,
+        repo_fp: str,
+        current_tree: str,
+        current_files: Callable[[str], str | None] | None = None,
+    ) -> ScrutinyBoost | None:
+        """加严回灌（单向阀出口）：两级新鲜度锚，只有加严出口，永远无放行语义。
 
-        树不匹配 → None（旧世界的坑不约束新世界）；只有 pass → None（没有
-        需要加严的失败史）。返回的 boost 只会追加检查，永远不含放行语义。
+        - **树级**（原口径）：最新事件与当前世界树一致 → 同树 fail/unknown 全部加严；
+        - **坑位级**（ADR-033① 细化）：世界树变了，但事件记录过 file_digests
+          且证据文件至今逐字节未变（current_files 供给当前摘要）——世界变了
+          但坑大概率还在，加严照常生效（Graphiti 实体级有效期的内容寻址版）；
+        - 都不满足 → None（旧世界的坑不约束新世界）；只有 pass → None。
+
+        current_files = 相对路径 → 当前 sha256（缺失返回 None）——digest_files
+        是其现成实现。旧账无 file_digests 的坑位锚回退不触发（如实降级）。
         """
         incidents = self.incidents(repo_fp)
         if not incidents:
             return None
         latest = max(incidents, key=lambda i: i.ts)
-        if latest.tree_hash != current_tree:
-            return None  # 最新事件已不属于这个世界 → 全部降级，不加严
-        bad = [
-            i
-            for i in incidents
-            if i.verdict in ("fail", "unknown") and i.tree_hash == current_tree
-        ]
+        if latest.tree_hash == current_tree:
+            bad = [
+                i
+                for i in incidents
+                if i.verdict in ("fail", "unknown") and i.tree_hash == current_tree
+            ]
+            anchor = "tree"
+        elif current_files is not None:
+            bad = [
+                i
+                for i in incidents
+                if i.verdict in ("fail", "unknown") and _pit_anchored(i, current_files)
+            ]
+            anchor = "pit"
+        else:
+            return None
         if not bad:
             return None
         watch = tuple(
@@ -440,16 +541,126 @@ class MemoryStore:
         return ScrutinyBoost(
             force_mutation=True,
             watch_paths=watch,
-            reason=f"{len(bad)} fresh gate failure(s)/unknown(s) on this world tree",
+            reason=f"{len(bad)} fresh gate failure(s)/unknown(s) on this repo ({anchor}-anchored)",
         )
+
+    def arbitrate(self) -> list[str]:
+        """睡眠期自我纠错（ADR-033②）：确定性、零 token、幂等可重跑。
+
+        - **反证降级**：pair 有世界树锚（tree_hash 非空），存在同树、晚于
+          入册、verdict∈(fail/unknown) 的闸门事件，且事件证据文件与策略目标
+          相交（路径/文件名匹配，与 reuse_score 同口径）——策略在该世界已被
+          现实反证 → demote（recall/pairs_for/card_v2 不再注入）；
+        - **平反解除**：已降级策略的同树同坑 pass 事件 → redeem（恢复注入）。
+
+        与 tombstone 的分工：降级**可逆**（现实是动态的），墓碑不可逆且拦
+        复活——demotions.jsonl 追加式留账，裁决链可审计。证据文件为空的事件
+        （eval 物化口径）不构成反证面——机制如实不触发，不冒充已裁决。
+        """
+        actions: list[str] = []
+        state: dict[str, str] = {}
+        for d in _read_jsonl(self._demotions_path):
+            state[d["key"]] = d["action"]
+        tomb = self._tombstoned()
+        incidents = self.incidents()
+        pairs = self._active_pairs()
+
+        for p in pairs:
+            key = entry_key(p)
+            if not p.tree_hash or key in tomb or state.get(key) == "demote":
+                continue
+            targets = _targets_all(p)
+            if not targets:
+                continue
+            contra = [
+                i
+                for i in incidents
+                if i.verdict in ("fail", "unknown")
+                and i.tree_hash == p.tree_hash
+                and i.ts > p.ts
+                and _overlaps(i, targets)
+            ]
+            if contra:
+                trigger = max(contra, key=lambda i: i.ts)
+                state[key] = "demote"
+                _append_jsonl(
+                    self._demotions_path,
+                    {
+                        "key": key,
+                        "action": "demote",
+                        "reason": f"contradicted by gate {trigger.verdict} on same tree",
+                        "incident": incident_key(trigger),
+                        "ts": time.time(),
+                    },
+                )
+                actions.append(f"demote {key}: contradicted by {trigger.task_id}/{trigger.verdict}")
+
+        for key, action in list(state.items()):
+            if action != "demote":
+                continue
+            p = next((x for x in pairs if entry_key(x) == key), None)
+            if p is None:
+                continue
+            redeem = [
+                i
+                for i in incidents
+                if i.verdict == "pass"
+                and i.tree_hash == p.tree_hash
+                and i.ts > p.ts
+                and _overlaps(i, _targets_all(p))
+            ]
+            if redeem:
+                trigger = max(redeem, key=lambda i: i.ts)
+                state[key] = "redeem"
+                _append_jsonl(
+                    self._demotions_path,
+                    {
+                        "key": key,
+                        "action": "redeem",
+                        "reason": "redeemed by gate pass on same tree",
+                        "incident": incident_key(trigger),
+                        "ts": time.time(),
+                    },
+                )
+                actions.append(f"redeem {key}: redeemed by {trigger.task_id}/pass")
+        return actions
 
 
 # ---- T5.2：PLAN 注入 + 策略复用率 ----
 
-# 复用率比对目标：.py 路径（强目标）+ 蛇形标识符（函数/变量级弱目标）——
-# 散文词没有下划线，误报面天然小；不引任何"语义相关性"判定（确定性口径）
-_TARGET_PATH_RE = re.compile(r"[\w./\\-]+\.py")
-_TARGET_IDENT_RE = re.compile(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b")
+# 复用率比对目标（语言参数化，ADR-035 延伸）：路径（强目标）+ 标识符（弱目标）。
+# python = .py 路径 + 蛇形命名；java = .java 路径 + 驼峰/帕斯卡命名（至少一个
+# 内部大写——单帽子词如 "Plan" 不算，控制误报面）。散文词不进目标；
+# 不引任何"语义相关性"判定（确定性口径）。
+_LANGUAGE_TARGET_RE = {
+    "python": (
+        re.compile(r"[\w./\\-]+\.py"),
+        re.compile(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b"),
+    ),
+    "java": (
+        re.compile(r"[\w./\\-]+\.java"),
+        re.compile(r"\b(?:[a-z]+(?:[A-Z][a-z0-9]*)+|[A-Z][a-z0-9]*(?:[A-Z][a-z0-9]*)+)\b"),
+    ),
+}
+_LANGUAGE_SUFFIX = {"python": ".py", "java": ".java"}
+# 仲裁用语言无关抽取（坑位文件交集不挑语言）：双语言路径 + 双命名法并集
+_ALL_PATH_RE = re.compile(r"[\w./\\-]+\.(?:py|java)")
+_ALL_IDENT_RE = re.compile(
+    r"\b(?:[a-z][a-z0-9]*(?:_[a-z0-9]+)+"
+    r"|[a-z]+(?:[A-Z][a-z0-9]*)+"
+    r"|[A-Z][a-z0-9]*(?:[A-Z][a-z0-9]*)+)\b"
+)
+
+
+def _targets(pair: FailureRepairPair, language: str = "python") -> list[str]:
+    path_re, ident_re = _LANGUAGE_TARGET_RE.get(language, _LANGUAGE_TARGET_RE["python"])
+    text = pair.failure_summary + " " + pair.strategy
+    return list(dict.fromkeys(path_re.findall(text) + ident_re.findall(text)))
+
+
+def _targets_all(pair: FailureRepairPair) -> list[str]:
+    text = pair.failure_summary + " " + pair.strategy
+    return list(dict.fromkeys(_ALL_PATH_RE.findall(text) + _ALL_IDENT_RE.findall(text)))
 
 
 class InjectedMemory(BaseModel):
@@ -462,11 +673,6 @@ class InjectedMemory(BaseModel):
     n: int  # 实际注入条数（配额裁剪后）
     keys: list[str] = Field(default_factory=list)
     dropped_quota: int = 0  # 超出配额被裁的条数
-
-
-def _targets(pair: FailureRepairPair) -> list[str]:
-    text = pair.failure_summary + " " + pair.strategy
-    return list(dict.fromkeys(_TARGET_PATH_RE.findall(text) + _TARGET_IDENT_RE.findall(text)))
 
 
 def inject_for_plan(
@@ -482,6 +688,9 @@ def inject_for_plan(
     k: int = 5,
     authority_check: Callable[[FailureRepairPair], bool] | None = None,
     log_path: Path | None = None,
+    language: str = "python",
+    channel: str = "exact",
+    repo_root: Path | None = None,
 ) -> InjectedMemory:
     """PLAN 阶段记忆注入：Top-K 相关条目 → 配额内渲染 → **事件流留账（可审计）**。
 
@@ -489,10 +698,34 @@ def inject_for_plan(
     哪怕召回为 0 也记（审计完整性：'没注入'与'没记账'要可区分）。配额默认
     1500 = 注入配额表 PLAN-③ 档。log_path 给出时登记复用率比对基准（注入
     N 条各自指向什么目标），供任务结束后 reuse_score 计算 M/N。
+
+    - language（ADR-035）：目标抽取与复用率比对的命名法/后缀随任务语言
+      （python/java）——Java 任务的记忆目标不再是盲区；
+    - channel：exact = 类别+关键词硬过滤（T5.2 原口径）；ranked = BM25 通道
+      （类别放宽为 1.5× 加成，查询 = keywords，确定性可重放）。channel 入账；
+    - repo_root：authority_check 缺省时的默认权威复核根（default_authority_check）
+      ——"文件还在"从可选纪律升为默认行为。
     """
-    pairs = store.recall(
-        error_class, keywords, env_fp=env_fp, repo_fp=repo_fp, k=k, authority_check=authority_check
-    )
+    if language not in _LANGUAGE_TARGET_RE:
+        raise ValueError(f"unknown language: {language!r} (recipe table has {sorted(_LANGUAGE_TARGET_RE)})")
+    if channel not in ("exact", "ranked"):
+        raise ValueError(f"unknown channel: {channel!r} (exact/ranked only)")
+    if authority_check is None and repo_root is not None:
+        authority_check = default_authority_check(repo_root)
+    if channel == "ranked":
+        recalled = store.recall_ranked(
+            " ".join(keywords) or error_class,
+            env_fp=env_fp,
+            repo_fp=repo_fp,
+            k=k,
+            error_class=error_class,
+            authority_check=authority_check,
+        )
+        pairs = [p for p, _ in recalled]
+    else:
+        pairs = store.recall(
+            error_class, keywords, env_fp=env_fp, repo_fp=repo_fp, k=k, authority_check=authority_check
+        )
     kept: list[tuple[FailureRepairPair, str]] = []
     dropped = 0
     used = estimate_tokens(f"[MEMORY Top-K] error_class={error_class}")
@@ -506,11 +739,12 @@ def inject_for_plan(
         used += cost
 
     header = f"[MEMORY Top-K] error_class={error_class}"
-    block = "\n".join([header, *(line for _, line in kept)]) if kept else ""
+    block = _guard_redact("\n".join([header, *(line for _, line in kept)])) if kept else ""
     payload = {
         "injected": len(kept),
         "recalled": len(pairs),
         "dropped_quota": dropped,
+        "channel": channel,
         "keys": [entry_key(p) for p, _ in kept],
     }
     events.append(Event(task_id=task_id, state="PLAN", action="memory_inject", payload=payload))
@@ -521,7 +755,9 @@ def inject_for_plan(
             {
                 "task_id": task_id,
                 "n": len(kept),
-                "entries": [{"key": entry_key(p), "targets": _targets(p)} for p, _ in kept],
+                "entries": [
+                    {"key": entry_key(p), "targets": _targets(p, language)} for p, _ in kept
+                ],
             },
         )
     return InjectedMemory(block=block, n=len(kept), keys=payload["keys"], dropped_quota=dropped)
@@ -533,13 +769,16 @@ def reuse_score(
     edited_files: list[str],
     edited_contents: dict[str, str] | None = None,
     out_path: Path | None = None,
+    language: str = "python",
 ) -> tuple[int, int] | None:
     """策略复用率：注入 N 条 → 修复命中其指向目标 M 条，M/N 落盘（ADR-013）。
 
-    命中判定（确定性）：目标的 .py 路径精确/同名匹配改动文件，或目标标识符
-    出现在改动文件内容中。拒绝"召回精度"类同义反复指标——只数"策略指向的
-    目标被实际改动"。无注入记录的任务返回 None。
+    命中判定（确定性）：目标路径精确/同名匹配改动文件，或目标标识符出现在
+    改动文件内容中；路径后缀按任务语言过滤（language 参数与注入侧一致）。
+    拒绝"召回精度"类同义反复指标——只数"策略指向的目标被实际改动"。
+    无注入记录的任务返回 None。
     """
+    suffix = _LANGUAGE_SUFFIX.get(language, ".py")
     record = None
     for d in _read_jsonl(Path(log_path)):
         if d.get("task_id") == task_id:
@@ -553,7 +792,7 @@ def reuse_score(
     for entry in record.get("entries", []):
         targets = entry.get("targets", [])
         hit = any(
-            t in edited_set or Path(t).name in basenames for t in targets if t.endswith(".py")
+            t in edited_set or Path(t).name in basenames for t in targets if t.endswith(suffix)
         )
         if not hit and contents:
             hit = any(t in content for t in targets for content in contents)
@@ -623,6 +862,7 @@ class GateIncident(BaseModel):
     rule: str = "gate"  # 判定来源码（verifier 短路规则名 / evidence_problems / mutation survivors）
     flags: list[str] = Field(default_factory=list)  # 防作弊 flag 签名（聚类维度）
     evidence: list[str] = Field(default_factory=list)  # file:line 证据（加严观察路径的来源）
+    file_digests: dict[str, str] = Field(default_factory=dict)  # 证据文件 → 当时 sha256（坑位级新鲜度锚，ADR-033①：树哈希全有全无的细化）
     tree_hash: str  # 事件发生时的世界树（≥8 hex；新鲜度锚）
     ts: float = Field(default_factory=time.time)
 
@@ -664,7 +904,9 @@ def incident_key(inc: GateIncident) -> str:
     """事件内容指纹（ts 不参与——同内容重放 = 同一条，复活拦截靠它）。
 
     事件粒度含 arm/round（ADR-031④）：同任务同判定的不同任务次是
-    不同事件——合并会让卡片计数失真。
+    不同事件——合并会让卡片计数失真。file_digests 不入键：摘要是 evidence
+    的派生快照，不改变事件身份（旧账无此字段——入键会整体换键、破坏既有
+    墓碑锚，与 pairs/language 同一取舍）。
     """
     payload = json.dumps(
         {
@@ -765,4 +1007,75 @@ def render_incident_card(incidents: list[GateIncident], current_tree: str | None
         "note: incidents are gate-produced evidence (never agent self-report); "
         "unknown is never a pass."
     )
-    return "\n".join(lines)
+    return _guard_redact("\n".join(lines))
+
+
+# ---- ADR-033：记忆治理增强的模块级助手 ----
+
+
+def _bm25_tokens(text: str) -> list[str]:
+    """确定性分词（BM25 通道）：小写字母数字下划线序列——同输入永远同输出。"""
+    return re.findall(r"[a-z0-9_]+", text.lower())
+
+
+def _contained_rel(root: Path, rel: str) -> bool:
+    """相对路径逃逸断言（安全审计 2026-11-22）：rel 必须落在 root 内——
+    拒绝 ".." 段与绝对路径（evidence/targets 源自 agent 可影响文本，
+    与 governed_runner._safe_join 同一纪律：容器断言而非事后清理）。"""
+    p = Path(rel)
+    if p.is_absolute() or ".." in p.parts:
+        return False
+    try:
+        resolved = (Path(root) / rel).resolve()
+        return str(resolved).startswith(str(Path(root).resolve()))
+    except OSError:
+        return False
+
+
+def _pit_anchored(inc: GateIncident, current_files: Callable[[str], str | None]) -> bool:
+    """坑位级锚（ADR-033①）：事件记录过文件摘要，且这些文件至今逐字节未变
+    ——世界变了但坑大概率还在。摘要为空（旧账/eval 物化口径）= 锚不存在，
+    如实返回 False，不冒充新鲜。"""
+    if not inc.file_digests:
+        return False
+    return all(current_files(rel) == digest for rel, digest in inc.file_digests.items())
+
+
+def _overlaps(inc: GateIncident, targets: list[str]) -> bool:
+    """事件证据文件与策略目标相交（路径全等或文件名等，reuse_score 同口径）。"""
+    inc_files = {e.split(":")[0] for e in inc.evidence if e}
+    basenames = {Path(f).name for f in inc_files}
+    return any(t in inc_files or Path(t).name in basenames for t in targets)
+
+
+def digest_files(root: Path, rels: Iterable[str]) -> dict[str, str]:
+    """相对路径 → 当前 sha256（缺失/逃逸路径省略——坑位锚的现成 provider）。"""
+    root = Path(root)
+    out: dict[str, str] = {}
+    for rel in rels:
+        if not _contained_rel(root, rel):
+            continue  # 逃逸面（../、绝对路径）不读——evidence 源自 agent 可影响文本
+        p = root / rel
+        if p.is_file():
+            out[rel] = hashlib.sha256(p.read_bytes()).hexdigest()
+    return out
+
+
+def default_authority_check(root: Path) -> Callable[[FailureRepairPair], bool]:
+    """默认权威复核（ADR-033⑤）：策略的目标文件至少一个仍在仓库内。
+
+    存在性口径（verify_evidence 同语义的最小子集）——语义比对不属机器可判，
+    交人工/闸门。无路径目标的条目不否决（无可核面，不猜）；逃逸路径视同
+    不存在（安全审计 2026-11-22：targets 源自 agent 可影响文本）。"""
+    root = Path(root)
+
+    def check(pair: FailureRepairPair) -> bool:
+        path_targets = [t for t in _targets_all(pair) if t.endswith((".py", ".java"))]
+        path_targets = [t for t in path_targets if _contained_rel(root, t)]
+        if not path_targets:
+            return True
+        return any(
+            (root / t).is_file() or (root / Path(t).name).is_file() for t in path_targets
+        )
+
+    return check

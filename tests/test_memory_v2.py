@@ -14,7 +14,7 @@ import litmus.governed_runner as gov
 from litmus.demo import ScriptedLLM
 from litmus.governed_runner import GovernedRunner
 from litmus.memory import FailureRepairPair, GateIncident, MemoryStore, entry_key
-from litmus.verifier import CheatScanResult, TestOutcome
+from litmus.verifier import CheatScanResult, EvidenceRef
 from tests.test_governed_runner import TASK, FakeVM, _broken_script, _make_fixture, _pass_script
 
 
@@ -223,9 +223,13 @@ def test_repair_flip_keeps_fail_verdict_in_place(vm, tmp_path):
 
 
 class FakeGR:
-    """最小 gr 替身：属性可调，供 _record_repair_pair 的映射测试。"""
+    """最小 gr 替身：属性可调，供 _record_repair_pair 的映射测试。
 
-    def __init__(self, outcome, rounds, fail_outcome=None, fail_tests=None, summary="retried"):
+    fail verdict 的证据形态对齐 v2 修正后的契约（Verdict.evidence，
+    EvidenceRef 列表——Verdict 不携带 tests，ADR-031 v2 实测修正）。
+    """
+
+    def __init__(self, outcome, rounds, fail_outcome=None, fail_evidence=None, summary="retried"):
         self.last_verdict = type("V", (), {"outcome": outcome})()
         self.repair_rounds = rounds
         self.last_fail_verdict = (
@@ -236,7 +240,7 @@ class FakeGR:
                 (),
                 {
                     "outcome": fail_outcome,
-                    "tests": fail_tests or [],
+                    "evidence": fail_evidence or [],
                     "anti_cheat": CheatScanResult(),
                 },
             )()
@@ -252,15 +256,16 @@ def test_record_repair_pair_maps_error_class(tmp_path):
         outcome="pass",
         rounds=1,
         fail_outcome="fail",
-        fail_tests=[TestOutcome(name="tests/test_x.py::test_a", outcome="fail",
-                                file="test_x.py", message="assert 4 != 5")],
+        fail_evidence=[EvidenceRef(kind="assertion", file="tests/test_x.py", line=8,
+                                   excerpt="assert 4 != 5")],
         summary="added the div-400 clause",
     )
     key = ar._record_repair_pair(store, None, gr, "a" * 16, "repo-a")
     assert key
     (pair,) = store.pairs_for("repo-a")
     assert pair.error_class == "edit_error"
-    assert "tests/test_x.py::test_a" in pair.failure_summary
+    assert "tests/test_x.py:8" in pair.failure_summary
+    assert "assert 4 != 5" in pair.failure_summary
     assert "div-400" in pair.strategy
 
 

@@ -33,16 +33,34 @@ __all__ = ["FileMap", "RepoMap", "Sym", "build_repo_map", "detail", "impact_clos
 _PY_LANG = Language(_tspy.language())
 _PARSER = Parser(_PY_LANG)
 
+# Java grammar：可选依赖（pyproject extra "java"，ADR-035）。缺位 = .java
+# 文件只在目录树里列出、不进符号图——与既有非 .py 文件的降级形态一致，
+# 核心依赖集不因 Java 路径变重
+try:
+    import tree_sitter_java as _tsjava
+
+    _JAVA_PARSER = Parser(Language(_tsjava.language()))
+except ImportError:
+    _JAVA_PARSER = None
+
 # 走查时跳过的目录（构建产物/依赖/缓存——不是被修仓库的源码面）
 _SKIP_DIRS = {
     ".git", ".hg", ".svn", "__pycache__", ".venv", "venv", "env", "node_modules",
     "build", "dist", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox", ".eggs",
-    "*.egg-info",
+    "*.egg-info", "target", ".gradle", ".idea",
 }
 # 目录树额外展示的顶层文件（仓库自我描述物，PLAN 定向用）
-_TREE_TOP_FILES = ("README.md", "README.rst", "pyproject.toml", "setup.py", "setup.cfg", "LICENSE", "pytest.ini", "tox.ini")
+_TREE_TOP_FILES = (
+    "README.md", "README.rst", "pyproject.toml", "setup.py", "setup.cfg",
+    "LICENSE", "pytest.ini", "tox.ini", "pom.xml", "build.gradle",
+)
 
 _DEF_TYPES = ("function_definition", "class_definition")
+# Java 声明节点：容器型（类/接口/枚举）与成员型（方法/构造器）
+_JAVA_DEF_TYPES = ("class_declaration", "interface_declaration", "enum_declaration")
+_JAVA_METHOD_TYPES = ("method_declaration", "constructor_declaration")
+# Java 源根：classname 剥根用（src/ 兜底覆盖非标准布局）
+_JAVA_SOURCE_ROOTS = ("src/main/java/", "src/test/java/", "src/it/java/", "src/", "java/")
 
 
 class Sym(BaseModel):
@@ -98,7 +116,7 @@ def build_repo_map(repo_dir: Path) -> RepoMap:
 def _walk(root: Path, cur: Path, prefix: list[str], files: list[FileMap], tree_lines: list[str], *, is_top: bool) -> None:
     entries = sorted(cur.iterdir(), key=lambda p: (p.is_file(), p.name.lower()))
     dirs = [p for p in entries if p.is_dir() and not _skip(p.name)]
-    shown = dirs + [p for p in entries if p.is_file() and (p.suffix == ".py" or (is_top and p.name in _TREE_TOP_FILES))]
+    shown = dirs + [p for p in entries if p.is_file() and (p.suffix in (".py", ".java") or (is_top and p.name in _TREE_TOP_FILES))]
     for i, p in enumerate(shown):
         last = i == len(shown) - 1
         branch = "└── " if last else "├── "
@@ -108,7 +126,7 @@ def _walk(root: Path, cur: Path, prefix: list[str], files: list[FileMap], tree_l
             _walk(root, p, [*prefix, p.name], files, tree_lines, is_top=False)
         else:
             tree_lines.append("    " * len(prefix) + branch + p.name)
-            if p.suffix == ".py":
+            if p.suffix == ".py" or (p.suffix == ".java" and _JAVA_PARSER is not None):
                 files.append(_map_file(root, rel))
     hidden = sum(1 for p in entries if p.is_dir() and _skip(p.name))
     if hidden:
@@ -120,6 +138,8 @@ def _skip(name: str) -> bool:
 
 
 def _map_file(root: Path, rel: Path) -> FileMap:
+    if rel.suffix == ".java":
+        return _map_java_file(root, rel)
     path = root / rel
     try:
         source = path.read_text(encoding="utf-8")
@@ -137,6 +157,63 @@ def _map_file(root: Path, rel: Path) -> FileMap:
         syms=syms,
         parse_ok=not tree.root_node.has_error,
     )
+
+
+# ---- Java 文件映射（ADR-035）：tree-sitter-java，与 Python 同一 FileMap 形态 ----
+
+
+def _map_java_file(root: Path, rel: Path) -> FileMap:
+    path = root / rel
+    try:
+        source = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        source = path.read_text(encoding="utf-8", errors="replace")
+    src = source.encode("utf-8")
+    tree = _JAVA_PARSER.parse(src)
+    syms: list[Sym] = []
+    _collect_java_syms(tree.root_node, class_name=None, out=syms)
+    return FileMap(
+        path=rel.as_posix(),
+        loc=len(source.splitlines()),
+        imports=_collect_java_imports(tree.root_node),
+        syms=syms,
+        parse_ok=not tree.root_node.has_error,
+    )
+
+
+def _collect_java_syms(node, class_name: str | None, out: list[Sym]) -> None:
+    """类/接口/枚举 + 方法/构造器的两级符号（嵌套类随容器递归）。"""
+    for child in node.named_children:
+        t = child.type
+        if t in _JAVA_METHOD_TYPES:
+            _emit_sym(child, class_name, out)
+        elif t in _JAVA_DEF_TYPES:
+            _emit_sym(child, class_name, out)
+            name_node = child.child_by_field_name("name")
+            body = child.child_by_field_name("body")
+            if name_node is not None and body is not None:
+                _collect_java_syms(body, name_node.text.decode(), out)
+        else:
+            _collect_java_syms(child, class_name, out)
+
+
+def _collect_java_imports(root) -> list[str]:
+    """import 声明的限定名（static 导入剥前缀；通配符原样保留、不解析成边）。"""
+    mods: list[str] = []
+
+    def visit(node) -> None:
+        for child in node.named_children:
+            if child.type == "import_declaration":
+                text = child.text.decode().strip()
+                text = text[len("import") :].strip().rstrip(";").strip()
+                if text.startswith("static "):
+                    text = text[len("static ") :].strip()
+                if text:
+                    mods.append(text)
+            visit(child)
+
+    visit(root)
+    return mods
 
 
 def _collect_syms(node, class_name: str | None, out: list[Sym]) -> None:
@@ -159,7 +236,7 @@ def _emit_sym(node, class_name: str | None, out: list[Sym]) -> None:
     name_node = node.child_by_field_name("name")
     if name_node is None:
         return
-    kind = "method" if class_name else ("class" if node.type == "class_definition" else "function")
+    kind = "method" if class_name else ("class" if node.type in ("class_definition", *_JAVA_DEF_TYPES) else "function")
     first = node.text.decode("utf-8", errors="replace").splitlines()[0].strip()
     if first.count("(") > first.count(")"):
         first += " …"
@@ -202,6 +279,8 @@ def _collect_imports(root) -> list[str]:
 
 def _file_aliases(rel_posix: str) -> set[str]:
     """文件路径 → 可能的模块点名（src 布局剥根；__init__ 即包名）。"""
+    if rel_posix.endswith(".java"):
+        return _java_file_aliases(rel_posix)
     parts = [p for p in rel_posix.split("/") if p]
     if parts and parts[0] == "src":
         parts = parts[1:]
@@ -211,6 +290,19 @@ def _file_aliases(rel_posix: str) -> set[str]:
         return {".".join(parts[:-1])} if len(parts) > 1 else set()
     stem = parts[-1][: -len(".py")]
     return {".".join(parts[:-1] + [stem])}
+
+
+def _java_file_aliases(rel_posix: str) -> set[str]:
+    """Java 文件路径 → 类限定名（源根剥取：src/main/java 等；public 类与
+    文件名一一对应是语言规则，同名多类的稀有形态不在此近似内）。"""
+    rel = rel_posix
+    for root in _JAVA_SOURCE_ROOTS:
+        if rel.startswith(root):
+            rel = rel[len(root) :]
+            break
+    if not rel.endswith(".java"):
+        return set()
+    return {rel[: -len(".java")].replace("/", ".")}
 
 
 def _resolve(dotted: str, alias_to_file: dict[str, str]) -> str | None:

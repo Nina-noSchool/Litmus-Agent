@@ -22,6 +22,7 @@ import hashlib
 import re
 from pathlib import Path
 
+from defusedxml import ElementTree as _XET
 from pydantic import BaseModel, ConfigDict, Field
 
 from .verifier import TestOutcome
@@ -32,6 +33,7 @@ __all__ = [
     "SpillRef",
     "estimate_tokens",
     "parse_pytest_report",
+    "parse_surefire_reports",
     "pytest_context_block",
     "spill_if_large",
     "window_failure_block",
@@ -233,6 +235,73 @@ def _fill_failure_evidence(block: FailureDetail, outcomes: dict[str, TestOutcome
             outcome.message = message
             if frame is not None:
                 outcome.file, outcome.line = frame
+
+
+# ---- surefire XML 解析（Java 路径，ADR-035）：结构化字段直读，无文本启发式 ----
+
+# Java 栈帧：at com.foo.Bar.baz(Bar.java:42)——evidence 行号的来源
+_FRAME_JAVA_RE = re.compile(r"at\s+([\w.$]+)\([\w.$]+\.java:(\d+)\)")
+# XML 实体扩展拒绝面：surefire XML 生成自镜像世界（agent 可影响的环境）。
+# 解析本体走 defusedxml（forbid_dtd/forbid_entities 结构性拒绝
+# billion-laughs）；此预扫描是双保险，超限段不进解析面
+_XML_ENTITY_RE = re.compile(r"<!DOCTYPE|<!ENTITY", re.IGNORECASE)
+_XML_MAX_CHARS = 2_000_000  # 单套件报告上限（异常大的"报告"不进解析面）
+
+
+def parse_surefire_reports(xml_texts: list[str], classfile_map: dict[str, str] | None = None) -> PytestReport:
+    """surefire TEST-*.xml → 结构化报告（Java 验证路径，ADR-035）。
+
+    与 pytest 文本解析同一产出形态（PytestReport/TestOutcome）——判定器、
+    证据链、上下文块对两语言同构。坏段/实体声明/超大段跳过不猜（宁缺不
+    猜，unknown 兜底在判定器）；classname → 相对路径经 classfile_map 绑定
+    ——evidence file 必须是 agent 世界里真实存在的文件，映射缺失 = file
+    留空（判定器的证据回验会拦，不静默放行）。
+    """
+    cmap = classfile_map or {}
+    outcomes: list[TestOutcome] = []
+    for text in xml_texts:
+        if _XML_ENTITY_RE.search(text) or len(text) > _XML_MAX_CHARS:
+            continue
+        try:
+            root = _XET.fromstring(text, forbid_dtd=True, forbid_entities=True)
+        except (ValueError, SyntaxError):
+            # defused 拒绝（DTD/实体）= ValueError；解析错（ParseError）= SyntaxError
+            continue
+        for tc in root.iter("testcase"):
+            cls = tc.get("classname") or ""
+            name = f"{cls}::{tc.get('name') or ''}"
+            failure = tc.find("failure")
+            error = tc.find("error")
+            skipped = tc.find("skipped")
+            outcome, message = "pass", ""
+            if failure is not None:
+                outcome = "fail"
+                message = (failure.get("message") or "") + "\n" + (failure.text or "")
+            elif error is not None:
+                outcome = "error"
+                message = (error.get("message") or "") + "\n" + (error.text or "")
+            elif skipped is not None:
+                outcome = "skip"
+            entry = TestOutcome(name=name, outcome=outcome, message=message.strip()[:2000])
+            # evidence file/line：类 → 仓库相对路径；行号取同类的第一个栈帧
+            # （失败栈顶帧 = 断言落点，与 pytest traceback 帧抽取同语义）
+            rel = cmap.get(cls)
+            if rel is None and cls:
+                # 兜底解析面：无精确映射时用唯一文件名匹配（com.foo.BarTest →
+                # BarTest.java）；二义（同名类多份）留空不猜
+                base = cls.rsplit(".", 1)[-1]
+                candidates = {v for k, v in cmap.items() if k.rsplit(".", 1)[-1] == base}
+                rel = next(iter(candidates)) if len(candidates) == 1 else None
+            if rel is not None:
+                entry.file = rel
+                if outcome in ("fail", "error"):
+                    for m in _FRAME_JAVA_RE.finditer(message):
+                        # 帧类 = 限定名剥方法段（com.foo.BarTest.test_x → com.foo.BarTest）
+                        if m.group(1).rsplit(".", 1)[0] == cls:
+                            entry.line = int(m.group(2))
+                            break
+            outcomes.append(entry)
+    return PytestReport(outcomes=outcomes)
 
 
 # ---- traceback 窗口化（§7.5-T4.1，SWE-agent 参照）：证据保护区 + 落盘留指针 ----
