@@ -855,11 +855,16 @@ def evidence_lines(verdict: Verdict) -> list[str]:
 
 
 def event_summary(store_dir: Path, task_id: str) -> list[str]:
-    """事件流的人读摘要（演示/报告用）：committed 转移链 + 两段式配对计数。"""
+    """事件流的人读摘要（演示/报告用）：committed 转移链 + 两段式配对计数
+    + 可执行不变量核验（ADR-037：§7.4 账本可查规则的注册表输出）。"""
     events = StateStore(store_dir).replay(task_id)
     chain = [e.state for e in events if e.action == "transition" and e.phase == "committed"]
     intents = sum(1 for e in events if e.phase == "intent")
-    return [f"transitions: {' -> '.join(chain)}", f"two-phase events: {intents} intents"]
+    out = [f"transitions: {' -> '.join(chain)}", f"two-phase events: {intents} intents"]
+    from .invariants import invariant_report
+
+    out.extend(invariant_report(events))
+    return out
 
 
 def _safe_join(root: Path, *parts: str) -> Path:

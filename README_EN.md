@@ -1,12 +1,12 @@
 <div align="center">
 
-![tests](https://img.shields.io/badge/tests-624%20passed-brightgreen)
+![tests](https://img.shields.io/badge/tests-634%20passed-brightgreen)
 ![python](https://img.shields.io/badge/python-3.12-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
 ![engine](https://img.shields.io/badge/engine-1991_LoC-informational)
 ![governance](https://img.shields.io/badge/governance-~3400_LoC-red)
 
-**engine-1991_LoC** · 51 files · 11,202 physical lines · 8,692 net
+**engine-1991_LoC** · 52 files · 11,398 physical lines · 8,845 net
 
 [简体中文](./README.md) | **English**
 
@@ -99,7 +99,7 @@ python -m venv .venv && .venv\Scripts\pip install -e . pytest ruff
 :: verify + three-state verdict + rollback proof); --raw escapes explicitly; exit 0/1/130
 .venv\Scripts\litmus.exe -p "fix the leap year bug" --yes
 
-:: All 624 tests
+:: All 635 tests
 .venv\Scripts\python.exe -m pytest -q
 ```
 
@@ -236,7 +236,8 @@ src/litmus/
 ├── business.py         # Business mode (tiered governance entry: -p takeover + /task, ADR-036)
 ├── strategy.py         # Strategy artifacts & double gates
 ├── verifstack.py       # Verification-stack recipe table (language adapters: python/java)
-└── ...                 # 51 files total (incl. business.py, verifstack.py, tools/web.py, guards.py, mcp_server.py)
+├── invariants.py       # Executable invariant registry (ledger-level §7.4 checks, ADR-037)
+└── ...                 # 52 files total (incl. business.py, verifstack.py, tools/web.py, guards.py, mcp_server.py)
 ```
 
 <details>
@@ -261,6 +262,7 @@ src/litmus/
 | `hooks.py` | User script hooks |
 | `llm.py` | LLM communication layer |
 | `mcp.py` | MCP client |
+| `invariants.py` | Executable invariant registry (ledger-level §7.4 checks, ADR-037) |
 | `memory.py` | Credential-gated memory store |
 | `permissions.py` | Tool authorization |
 | `prompt.py` | System prompt |

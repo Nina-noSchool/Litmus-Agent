@@ -1,12 +1,12 @@
 <div align="center">
 
-![tests](https://img.shields.io/badge/tests-624%20passed-brightgreen)
+![tests](https://img.shields.io/badge/tests-634%20passed-brightgreen)
 ![python](https://img.shields.io/badge/python-3.12-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
 ![engine](https://img.shields.io/badge/engine-1991_LoC-informational)
 ![governance](https://img.shields.io/badge/governance-~3400_LoC-red)
 
-**engine-1991_LoC** · 51 files · 11,202 physical lines · 8,692 net
+**engine-1991_LoC** · 52 files · 11,398 physical lines · 8,845 net
 
 [简体中文](./README.md) | [English](./README_EN.md)
 
@@ -99,7 +99,7 @@ python -m venv .venv && .venv\Scripts\pip install -e . pytest ruff
 :: + 回滚证明）；--raw 显式逃逸；退出码 0/1/130，token 报账
 .venv\Scripts\litmus.exe -p "fix the leap year bug" --yes
 
-:: 全部 624 条测试
+:: 全部 635 条测试
 .venv\Scripts\python.exe -m pytest -q
 ```
 
@@ -231,7 +231,8 @@ src/litmus/
 ├── business.py         # 业务模式（分级治理入口：-p 接管 + /task，ADR-036）
 ├── strategy.py         # 策略制品与双闸门
 ├── verifstack.py       # 验证栈配方表（语言适配层：python/java）
-└── ...                 # 共 51 文件（含 tools/web.py、tools/gh.py、tools/gitignore.py、guards.py、mcp_server.py）
+├── invariants.py       # 可执行不变量注册表（§7.4 账本级核验，ADR-037）
+└── ...                 # 共 52 文件（含 tools/web.py、tools/gh.py、tools/gitignore.py、guards.py、mcp_server.py）
 ```
 
 <details>
@@ -256,6 +257,7 @@ src/litmus/
 | `hooks.py` | 用户脚本钩子 |
 | `llm.py` | LLM 通信层 |
 | `mcp.py` | MCP 客户端 |
+| `invariants.py` | 可执行不变量注册表（§7.4 账本级核验，ADR-037） |
 | `memory.py` | 凭证制记忆存储 |
 | `permissions.py` | 工具授权 |
 | `prompt.py` | 系统提示 |
