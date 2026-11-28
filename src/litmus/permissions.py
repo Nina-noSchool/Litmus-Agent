@@ -1,7 +1,8 @@
 """工具调用的用户授权，取自 Claude Code 的 permissions 并做蒸馏。
 
-工具分两类。只读类（read_file、glob、grep、todo_write）模型一开口就跑；
-变更类（edit_file、write_file、bash，以及派生子代理）先停下来等一个"是"。
+工具分两类。只读类（read_file、glob、grep、todo_write，以及只读探索
+子代理 agent——ADR-038 收窄后子代理仅 read/grep/glob，派生即探索）
+模型一开口就跑；变更类（edit_file、write_file、bash）先停下来等一个"是"。
 "总是允许"按工具记住，REPL 会传 persist_path，所以授权还能跨重启
 存活于 ~/.litmus/permissions.json。
 粒度是工具而非命令——因为批准过一个 bash 前缀，
@@ -26,6 +27,7 @@ class Permission:
 
     READ_ONLY = frozenset({
         "read_file", "glob", "grep", "todo_write",
+        "agent",  # ADR-038：子代理只读化（read/grep/glob）后派生即探索，免审
         "gh_issue", "gh_ci",  # ADR-028：GitHub 只读工具；gh_pr_create 不在——对外变更需审批
     })
 

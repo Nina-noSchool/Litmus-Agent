@@ -155,19 +155,44 @@ def test_parallel_calls_each_get_their_own_decision(tmp_path):
     assert results["c2"].startswith("Wrote")
 
 
-def test_sub_agent_inherits_the_permission_layer(tmp_path):
+def test_sub_agent_spawn_is_readonly_free(tmp_path):
+    """ADR-038：agent 移入只读类——派生探索子代理不再询问（子代理仅
+    read/grep/glob，无状态变更）。"""
     seen = []
 
     def ask(name, args):
         seen.append(name)
-        return "once" if name == "agent" else "deny"
+        return "once"
+
+    agent = Agent(
+        llm=ScriptedLLM([
+            LLMResponse(tool_calls=[ToolCall(id="c1", name="agent", arguments={"task": "explore"})]),
+            LLMResponse(content="explored"),
+            LLMResponse(content="parent done"),
+        ]),
+        tools=[AgentTool()],
+        permission=Permission(ask=ask),
+    )
+
+    agent.chat("go")
+    assert seen == []  # 派生免审（子代理只读化）
+
+
+def test_sub_agent_inherits_the_permission_layer(tmp_path):
+    """子代理继承父代理的授权层：其变更调用仍走审批（并被拒绝时，
+    拒绝文案作为工具结果回到子代理循环）。"""
+    seen = []
+
+    def ask(name, args):
+        seen.append(name)
+        return "deny"
 
     target = tmp_path / "sub.txt"
     agent = Agent(
         llm=ScriptedLLM([
-            LLMResponse(tool_calls=[ToolCall(id="c1", name="agent", arguments={"task": "write the file"})]),
+            LLMResponse(tool_calls=[ToolCall(id="c1", name="agent", arguments={"task": "try to write"})]),
             LLMResponse(tool_calls=[_write_call("c2", target)]),  # the sub-agent's move
-            LLMResponse(content="could not write"),               # the sub-agent's reply
+            LLMResponse(content="write denied inside sub-agent"),  # the sub-agent's reply
             LLMResponse(content="parent done"),
         ]),
         tools=[AgentTool(), WriteFileTool()],
@@ -175,7 +200,7 @@ def test_sub_agent_inherits_the_permission_layer(tmp_path):
     )
 
     assert agent.chat("go") == "parent done"
-    assert seen == ["agent", "write_file"]  # consent followed into the sub-agent
+    assert seen == ["write_file"]  # 变更审批跟随进入子代理
     assert not target.exists()
 
 

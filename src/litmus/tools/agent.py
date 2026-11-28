@@ -16,21 +16,29 @@ from .base import Tool
 class AgentTool(Tool):
     name = "agent"
     description = (
-        "Spawn a sub-agent to handle a complex sub-task independently. "
-        "The sub-agent has its own context and tool access. Use this for: "
-        "researching a codebase, implementing a multi-step change in isolation, "
-        "or any task that would benefit from a fresh context window."
+        "Spawn a read-only exploration sub-agent with its own context window. "
+        "It can read, grep and glob the workspace but CANNOT modify files "
+        "(the main agent is the only writer). Use this to fan out parallel "
+        "hypotheses — one sub-agent per independent assumption — then merge "
+        "their findings and implement yourself. Results are truncated; keep "
+        "each task focused on a single hypothesis."
     )
     parameters: ClassVar[dict] = {
         "type": "object",
         "properties": {
             "task": {
                 "type": "string",
-                "description": "What the sub-agent should accomplish",
+                "description": "One focused hypothesis or question to explore",
             },
         },
         "required": ["task"],
     }
+
+    # 探索子代理的只读工具集（不变量 11，§7.4-11 EDIT 单写者）：并行子代理
+    # 永不携带 edit/write/bash——staging 的写入归属链必须唯一，否则回滚
+    # 证明的字节级语义被并行写者打断。收窄在子代理组装处完成，子代理
+    # 想写也没有那件工具（结构约束，不是提示词请求）。
+    READONLY_TOOLS = frozenset({"read_file", "grep", "glob"})
 
     # 由 Agent.__init__ 在构造后设置
     _parent_agent = None
@@ -44,9 +52,13 @@ class AgentTool(Tool):
         from ..agent import Agent
 
         parent = self._parent_agent
+        # 不变量 11（§7.4-11 EDIT 单写者）：子代理 = 只读探索者——工具子集
+        # 收窄为 READONLY_TOOLS（read/grep/glob），并行子代理永不携带
+        # edit/write/bash，staging 写入归属链保持唯一（收窄在组装处完成，
+        # 子代理想写也没有那件工具——结构约束，不是提示词请求）
         sub = Agent(
             llm=parent.llm,
-            tools=[t for t in parent.tools if t.name != "agent"],  # 不允许递归代理
+            tools=[t for t in parent.tools if t.name in self.READONLY_TOOLS],
             max_context_tokens=parent.context.max_tokens,
             max_rounds=20,
             # 子代理与父代理共用同一同意层与钩子（hooks）
