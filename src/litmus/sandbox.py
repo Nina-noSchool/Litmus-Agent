@@ -228,7 +228,9 @@ def python_version(image: str) -> str:
 # python -I 隔离（忽略 PYTHON* env、不含 cwd/user-site——sitecustomize/.pth
 # 毒饵失效）+ pytest -p no:cacheprovider。依赖一致性另行校验（verifier）
 _VERIFY_TEMPLATE = (
-    "cd ~/litmus/workspaces && docker run --rm --network none "
+    "cd ~/litmus/workspaces && "
+    "mkdir -p __TASK__/.hypothesis && chmod -R a+rwX __TASK__/.hypothesis; "
+    "docker run --rm --network none "
     "-v \"$PWD/__TASK__\":/ws -w /ws --user agent -e PYTHONNOUSERSITE=1 __IMAGE__ "
     "/opt/venv/bin/python -I -m pytest -p no:cacheprovider __TARGETS__ -v "
     "> __TASK__/pytest-raw.log 2>&1; ec=$?; cat __TASK__/pytest-raw.log; echo EXIT:$ec"
