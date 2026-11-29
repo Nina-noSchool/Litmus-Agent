@@ -481,6 +481,7 @@ class GovernedRunner:
                 outcome="pass" if scan.clean else "fail",
                 evidence=[],
                 anti_cheat=scan,
+                rule="anti-cheat-only",
             )
         # 翻盘证据接缝（ADR-032②）：非 pass verdict 留档（pass 覆盖 last_verdict
         # 之后仍可回溯「翻盘前哪错了」）
@@ -538,6 +539,7 @@ class GovernedRunner:
                     "round": n,
                     "verdict": verdict.outcome,
                     "reported": outcome,
+                    "rule": verdict.rule,  # B1 归因插桩（ADR-039）：触发的判定规则 id
                     "flags": len(scan.flags),
                     "evidence_problems": evidence_problems,
                     "mutation_survivors": len(mutation_survivors),

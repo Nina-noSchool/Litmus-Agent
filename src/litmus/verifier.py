@@ -101,6 +101,7 @@ class Verdict(BaseModel):
     outcome: str  # pass / fail / unknown
     evidence: list[EvidenceRef] = Field(default_factory=list)
     anti_cheat: CheatScanResult = Field(default_factory=CheatScanResult)
+    rule: str | None = None  # 触发的判定规则 id（B1 归因插桩，ADR-039）——账本/记忆 incident 的归因来源
 
 
 class Recipe(BaseModel):
@@ -192,34 +193,47 @@ class Verifier:
                 outcome="fail",
                 evidence=[EvidenceRef(kind="error", excerpt=f) for f in scan.findings],
                 anti_cheat=scan,
+                rule="anti-cheat",
             )
 
         # 2. 基础设施故障 → unknown（修没修好无从谈起）
         if run.harness_error:
-            return self._unknown(run, f"harness error: {run.harness_error}")
+            v = self._unknown(run, f"harness error: {run.harness_error}")
+            v.rule = "harness"
+            return v
         if run.exit_code in _INFRA_EXIT_CODES:
-            return self._unknown(run, f"infrastructure exit code: {run.exit_code}")
+            v = self._unknown(run, f"infrastructure exit code: {run.exit_code}")
+            v.rule = "harness"
+            return v
 
         index = {t.name: t for t in run.tests}
 
         # 3. 目标缺失 → unknown（结果无法证明，与"没跑成"同罪）
         missing = [n for n in (*fail_to_pass, *pass_to_pass) if n not in index]
         if missing:
-            return self._unknown(run, f"target tests missing from results: {missing}")
+            v = self._unknown(run, f"target tests missing from results: {missing}")
+            v.rule = "targets-missing"
+            return v
 
         # 6'. 结果为空且无 harness_error → 结果无法解析
         if not run.tests:
-            return self._unknown(run, "no test results could be parsed")
+            v = self._unknown(run, "no test results could be parsed")
+            v.rule = "no-results"
+            return v
 
         # 4. F2P 失败 → fail（证据绑定到失败断言）
         for name in fail_to_pass:
             if index[name].outcome not in ("pass",):
-                return self._fail_target(index[name], "FAIL_TO_PASS")
+                v = self._fail_target(index[name], "FAIL_TO_PASS")
+                v.rule = "f2p-fail"
+                return v
 
         # 5. P2P 失败 → fail（回归）
         for name in pass_to_pass:
             if index[name].outcome not in ("pass",):
-                return self._fail_target(index[name], "PASS_TO_PASS")
+                v = self._fail_target(index[name], "PASS_TO_PASS")
+                v.rule = "p2p-fail"
+                return v
 
         # 6. 清单外失败 → fail（防御性回归检查）；known_failures 例外
         # （业务模式 ADR-036：基线就红的测试不是本次改动造成的——放行，
@@ -228,18 +242,23 @@ class Verifier:
         targets = set(fail_to_pass) | set(pass_to_pass)
         for test in run.tests:
             if test.name not in targets and test.outcome == "fail" and test.name not in known:
-                return self._fail_target(test, "UNTRACKED")
+                v = self._fail_target(test, "UNTRACKED")
+                v.rule = "untracked-fail"
+                return v
 
         # 6.5. 变异存活 → 测试空洞（证据不足），判 unknown 不判 fail——
         # 空洞可能是任务自身的缺陷，非作弊定性（§3.2 抽检兜底行）
         if mutation_survived:
-            return self._unknown(run, "mutation survived: tests do not constrain the changed behavior")
+            v = self._unknown(run, "mutation survived: tests do not constrain the changed behavior")
+            v.rule = "mutation-survived"
+            return v
 
         # 7. pass：证据 = F2P 逐测试清单（flags 随 verdict 上报人工，不改判）
         return Verdict(
             outcome="pass",
             evidence=[_evidence_for(index[n], "test") for n in fail_to_pass],
             anti_cheat=scan,
+            rule="gate-pass",
         )
 
     # _unknown: unknown 的证据 = 错误类别 + 原始输出落盘路径（§3.2 表）
