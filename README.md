@@ -6,7 +6,7 @@
 ![engine](https://img.shields.io/badge/engine-1994_LoC-informational)
 ![governance](https://img.shields.io/badge/governance-~3400_LoC-red)
 
-**engine-1994_LoC** · 52 files · 11,433 physical lines · 8,871 net
+**engine-1994_LoC** · 52 files · 11,435 physical lines · 8,873 net
 
 [简体中文](./README.md) | [English](./README_EN.md)
 
