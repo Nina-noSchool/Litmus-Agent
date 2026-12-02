@@ -4,7 +4,7 @@ import re
 from pathlib import Path
 from typing import ClassVar
 
-from .base import Tool
+from .base import Tool, resolve_tool_path
 from .gitignore import ignored as gitignore_ignored
 
 # 跳过这些目录，避免噪声
@@ -43,7 +43,7 @@ class GrepTool(Tool):
         except re.error as e:
             return f"Invalid regex: {e}"
 
-        base = Path(path).expanduser().resolve()
+        base = resolve_tool_path(path)
         if not base.exists():
             return f"Error: {path} not found"
 

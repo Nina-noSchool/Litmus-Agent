@@ -12,7 +12,7 @@ from typing import ClassVar
 
 from ..checkpoints import record as _record_checkpoint
 from . import mtimetrack
-from .base import Tool
+from .base import Tool, resolve_tool_path
 
 # 追踪本次会话被改动的文件，供 /diff 命令使用
 _changed_files: set[str] = set()
@@ -50,7 +50,7 @@ class EditFileTool(Tool):
 
         try:
             with FILE_MUTATION_LOCK:
-                p = Path(file_path).expanduser().resolve()
+                p = resolve_tool_path(file_path)
                 if not p.exists():
                     return f"Error: {file_path} not found"
 

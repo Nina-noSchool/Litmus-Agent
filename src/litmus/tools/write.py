@@ -5,7 +5,7 @@ from typing import ClassVar
 
 from ..checkpoints import record as _record_checkpoint
 from . import mtimetrack
-from .base import Tool
+from .base import Tool, resolve_tool_path
 from .edit import _changed_files
 
 
@@ -36,7 +36,7 @@ class WriteFileTool(Tool):
 
         try:
             with FILE_MUTATION_LOCK:
-                p = Path(file_path).expanduser().resolve()
+                p = resolve_tool_path(file_path)
                 p.parent.mkdir(parents=True, exist_ok=True)
                 # 写路径竞态防护（T1.4）：覆盖一个"读过但被外人改过"的文件同样拒绝
                 blocked = mtimetrack.check(p)

@@ -3,7 +3,7 @@
 from pathlib import Path
 from typing import ClassVar
 
-from .base import Tool
+from .base import Tool, resolve_tool_path
 from .gitignore import ignored as gitignore_ignored
 
 
@@ -31,7 +31,7 @@ class GlobTool(Tool):
     # execute: 按 glob 模式找文件，按修改时间倒序，最多返回前 100 个
     def execute(self, pattern: str, path: str = ".") -> str:
         try:
-            base = Path(path).expanduser().resolve()
+            base = resolve_tool_path(path)
             if not base.exists():
                 return f"Error: {path} not found"
             if not base.is_dir():

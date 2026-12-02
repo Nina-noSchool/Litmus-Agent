@@ -264,8 +264,10 @@ class Agent:
             # run: 在 worker 内执行单个工具；bash 还会合并会话 cwd 变化
             def run(i, tc, base_cwd):
                 is_bash = tc.name == "bash"
-                if is_bash and base_cwd is not None:
-                    set_tracked_cwd(base_cwd)
+                # 所有工具都要会话 cwd：bash 用它执行 cd，文件工具用它
+                # 解析相对路径。无条件设置（含 None=清空），避免线程池
+                # 复用时把上一次任务的 cwd 泄漏进本次批次。
+                set_tracked_cwd(base_cwd)
                 out = self._exec_tool(tc)
                 if not is_bash:
                     return i, out, None

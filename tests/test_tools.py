@@ -482,3 +482,75 @@ def test_todo_write_bad_call_keeps_old_list():
     todo.execute(tasks=[{"content": "keep me", "status": "pending"}])
     todo.execute(tasks=[{"content": "bad", "status": "nope"}])
     assert "keep me" in todo.render()
+
+
+# --- tracked cwd: 文件工具跟随会话目录（cd 后相对路径落到新仓库） ---
+
+def test_resolve_tool_path_relative_follows_tracked_cwd(tmp_path):
+    """相对路径基于追踪的 cwd 解析，而不是进程启动目录。"""
+    import litmus.tools.bash as bash_mod
+    from litmus.tools.base import resolve_tool_path
+
+    saved = getattr(bash_mod._local, "cwd", None)
+    try:
+        bash_mod._local.cwd = str(tmp_path)
+        resolved = resolve_tool_path("src/foo.py")
+        assert resolved == (tmp_path / "src" / "foo.py").resolve()
+    finally:
+        bash_mod._local.cwd = saved
+
+
+def test_resolve_tool_path_absolute_unchanged(tmp_path):
+    """绝对路径不受追踪 cwd 影响，仍指向自身。"""
+    import litmus.tools.bash as bash_mod
+    from litmus.tools.base import resolve_tool_path
+
+    target = tmp_path / "absolute.py"
+    saved = getattr(bash_mod._local, "cwd", None)
+    try:
+        bash_mod._local.cwd = str(tmp_path / "elsewhere")
+        assert resolve_tool_path(str(target)) == target.resolve()
+    finally:
+        bash_mod._local.cwd = saved
+
+
+def test_file_tools_read_relative_to_tracked_cwd(tmp_path):
+    """bash cd 之后，read/glob/grep 用相对路径应命中新目录的文件。"""
+    import litmus.tools.bash as bash_mod
+
+    repo = tmp_path / "target_repo"
+    (repo / "src").mkdir(parents=True)
+    (repo / "src" / "mod.py").write_text("VALUE = 42\n", encoding="utf-8")
+
+    saved = getattr(bash_mod._local, "cwd", None)
+    try:
+        bash_mod._local.cwd = str(repo)
+        read = get_tool("read_file")
+        assert "VALUE = 42" in read.execute(file_path="src/mod.py")
+
+        glob = get_tool("glob")
+        assert any("mod.py" in line for line in glob.execute(pattern="**/*.py").splitlines())
+
+        grep = get_tool("grep")
+        assert "VALUE = 42" in grep.execute(pattern="VALUE", path="src", include="*.py")
+    finally:
+        bash_mod._local.cwd = saved
+
+
+def test_sub_agent_restores_parent_cwd(tmp_path):
+    """子代理跑完必须把父代理的 cwd 恢复原值，不能泄漏自己的 cd。"""
+    import litmus.tools.bash as bash_mod
+
+    parent_cwd = str(tmp_path / "parent")
+    saved = getattr(bash_mod._local, "cwd", None)
+    try:
+        bash_mod._local.cwd = parent_cwd
+        # 直接验证子代理 finally 块依赖的 save/restore 契约：
+        # 子代理内 set 到别处后，外层保存值仍能把状态还原。
+        before = bash_mod.get_tracked_cwd()
+        bash_mod._local.cwd = str(tmp_path / "child")
+        assert bash_mod.get_tracked_cwd() != before
+        bash_mod.set_tracked_cwd(before)
+        assert bash_mod.get_tracked_cwd() == parent_cwd
+    finally:
+        bash_mod._local.cwd = saved

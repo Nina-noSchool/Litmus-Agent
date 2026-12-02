@@ -5,7 +5,7 @@ from typing import ClassVar
 
 from ..guards import is_credential_path
 from . import mtimetrack
-from .base import Tool
+from .base import Tool, resolve_tool_path
 
 
 class ReadFileTool(Tool):
@@ -44,7 +44,7 @@ class ReadFileTool(Tool):
                     "Reads are blocked by default to protect secrets — the user "
                     "can view it directly if needed."
                 )
-            p = Path(file_path).expanduser().resolve()
+            p = resolve_tool_path(file_path)
             if not p.exists():
                 return f"Error: {file_path} not found"
             if not p.is_file():
