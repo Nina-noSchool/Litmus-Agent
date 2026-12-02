@@ -99,6 +99,18 @@ def test_render_index_and_system_prompt_injection():
     assert "**demo**: does a thing" in system
 
 
+def test_default_tool_pool_follows_cache_not_construction_snapshot(tmp_path, monkeypatch):
+    monkeypatch.setattr(skills_mod, "_DISCOVERED", [])
+    tool = LoadSkillTool()  # constructed while the cache is empty
+    skill_file = tmp_path / "SKILL.md"
+    skill_file.write_text("---\nname: live\ndescription: d\n---\nLIVE_BODY\n", encoding="utf-8")
+    monkeypatch.setattr(
+        skills_mod, "_DISCOVERED", [Skill("live", "d", skill_file, "user")]
+    )
+    assert tool.names == ["live"]
+    assert "LIVE_BODY" in tool.execute("live")
+
+
 def test_skill_tool_registered_and_read_only():
     assert "load_skill" in {t.name for t in ALL_TOOLS}
     assert "load_skill" in Permission.READ_ONLY

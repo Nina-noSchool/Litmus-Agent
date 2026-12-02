@@ -1,12 +1,12 @@
 <div align="center">
 
-![tests](https://img.shields.io/badge/tests-660%20passed-brightgreen)
+![tests](https://img.shields.io/badge/tests-661%20passed-brightgreen)
 ![python](https://img.shields.io/badge/python-3.12-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
-![engine](https://img.shields.io/badge/engine-2046_LoC-informational)
+![engine](https://img.shields.io/badge/engine-2052_LoC-informational)
 ![governance](https://img.shields.io/badge/governance-~3400_LoC-red)
 
-**engine-2046_LoC** · 54 files · 11,660 physical lines · 9,044 net
+**engine-2052_LoC** · 54 files · 11,669 physical lines · 9,050 net
 
 [简体中文](./README.md) | [English](./README_EN.md)
 
@@ -99,7 +99,7 @@ python -m venv .venv && .venv\Scripts\pip install -e . pytest ruff
 :: + 回滚证明）；--raw 显式逃逸；退出码 0/1/130，token 报账
 .venv\Scripts\litmus.exe -p "fix the leap year bug" --yes
 
-:: 全部 661 条测试（660 通过 + 1 跳过）
+:: 全部 662 条测试（661 通过 + 1 跳过）
 .venv\Scripts\python.exe -m pytest -q
 ```
 
