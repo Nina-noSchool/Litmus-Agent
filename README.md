@@ -1,12 +1,12 @@
 <div align="center">
 
-![tests](https://img.shields.io/badge/tests-651%20passed-brightgreen)
+![tests](https://img.shields.io/badge/tests-660%20passed-brightgreen)
 ![python](https://img.shields.io/badge/python-3.12-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
-![engine](https://img.shields.io/badge/engine-2006_LoC-informational)
+![engine](https://img.shields.io/badge/engine-2046_LoC-informational)
 ![governance](https://img.shields.io/badge/governance-~3400_LoC-red)
 
-**engine-2006_LoC** · 52 files · 11,458 physical lines · 8,885 net
+**engine-2046_LoC** · 54 files · 11,660 physical lines · 9,044 net
 
 [简体中文](./README.md) | [English](./README_EN.md)
 
@@ -99,11 +99,25 @@ python -m venv .venv && .venv\Scripts\pip install -e . pytest ruff
 :: + 回滚证明）；--raw 显式逃逸；退出码 0/1/130，token 报账
 .venv\Scripts\litmus.exe -p "fix the leap year bug" --yes
 
-:: 全部 652 条测试（651 通过 + 1 跳过）
+:: 全部 661 条测试（660 通过 + 1 跳过）
 .venv\Scripts\python.exe -m pytest -q
 ```
 
-REPL 内常用命令：`/help`、`/tokens`、`/diff`、`/undo`、`/plan`、`/save`，`quit` 退出。headless：`litmus -p "任务" [--yes]` 用于 CI 与自动化。
+REPL 内常用命令：`/help`、`/tokens`、`/diff`、`/undo`、`/plan`、`/save`、`/skill <name>`，`quit` 退出。headless：`litmus -p "任务" [--yes]` 用于 CI 与自动化。
+
+### Skill 按需加载（ADR-040）
+
+把可复用的工作流程写成 `SKILL.md`，agent 只在相关任务时才把正文读进对话：
+
+```
+~/.litmus/skills/<name>/SKILL.md          # 用户级，跨仓库通用
+<项目根>/.litmus/skills/<name>/SKILL.md   # 项目级，跟仓库走；同名覆盖用户级
+```
+
+文件顶部用 YAML frontmatter 写 `name` 与 `description`，下面是正文指令。
+启动时只把名字和简介放进 system prompt；模型判断相关时调 `load_skill(name)`，
+你也可以在 REPL 里用 `/skill <name>` 手动加载。正文限量约 8k token；
+工具只接受已发现的名字（白名单），不接路径，凭证路径另有守卫。
 
 > **信任边界提示**：litmus 会从当前目录向上查找 `.env`（到家目录为止）——
 > 只在你信任的仓库里写含 API key / BASE_URL 的 `.env`；从子目录启动且加载
@@ -269,13 +283,14 @@ src/litmus/
 | `shell.py` | Shell 路由 |
 | `snapshot.py` | 守卫版压缩 + 事实快照 |
 | `statemachine.py` | 显式六态状态机 |
+| `skills.py` | Skill 两级发现与按需加载（ADR-040） |
 | `strategy.py` | 策略制品与双闸门 |
 | `styleprofile.py` | 风格档案（暗发布） |
 | `taskrunner.py` | 任务执行器 |
 | `transactions.py` | 事务级回滚 |
 | `verifstack.py` | 验证栈配方表（语言适配层：python/java，ADR-035） |
 | `verifier.py` | 三态判定器 |
-| `tools/` | 工具集（bash/edit/read/write/grep/glob/todo/agent/web_fetch/web_search/gh_issue/gh_ci/gh_pr_create/mtimetrack） |
+| `tools/` | 工具集（bash/edit/read/write/grep/glob/todo/agent/web_fetch/web_search/gh_issue/gh_ci/gh_pr_create/load_skill/mtimetrack） |
 </details>
 
 ## 📄 License

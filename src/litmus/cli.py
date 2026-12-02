@@ -24,6 +24,7 @@ from .llm import LLM, LiteLLM
 from .mcp import load_mcp_tools
 from .permissions import DEFAULT_STORE, Permission
 from .session import list_sessions, load_session, save_session
+from .skills import discovered_skills, render_index
 from .tools import ALL_TOOLS
 
 console = Console()
@@ -134,6 +135,7 @@ def main():
         permission=permission,
         hooks=load_hooks(),
         system_extra=getattr(args, "append_system_prompt", "") or "",
+        skill_index=render_index(discovered_skills()),
     )
 
     # 恢复已保存的会话：把上次的 messages 与模型塞回 agent，实现续聊
@@ -449,6 +451,23 @@ def _repl(agent: Agent, config: Config):
             # 查看/管理 MCP 服务器
             _mcp(user_input[4:].strip())
             continue
+        if user_input == "/skill" or user_input.startswith("/skill "):
+            # ADR-040：手动把 skill 正文注入对话，效果等同于模型调 load_skill
+            name = user_input[6:].strip()
+            tool = agent._tool_by_name.get("load_skill")
+            if not name:
+                names = ", ".join(getattr(tool, "names", [])) or "(none)"
+                console.print(f"usage: /skill <name>  available: {names}")
+            elif tool is None:
+                console.print("[yellow]load_skill tool is not registered.[/yellow]")
+            else:
+                result = tool.execute(name=name)
+                if result.startswith("Error:"):
+                    console.print(f"[yellow]{result}[/yellow]")
+                else:
+                    agent.messages.append({"role": "user", "content": result})
+                    console.print(f"[green]Loaded skill: {name}[/green]")
+            continue
         if user_input == "/task" or user_input.startswith("/task "):
             # ADR-036 W4：REPL 的治理升级动词——一句话任务交治理管线
             # （断网容器真跑 + 三态裁决 + 防作弊 + 回滚证明），REPL 其余
@@ -566,6 +585,7 @@ def _show_help():
         "  /save          Save session to disk\n"
         "  /sessions      List saved sessions (auto-journaled each turn)\n"
         "  /mcp           MCP server status; /mcp reconnect <name> revives a dead one\n"
+        "  /skill <name>  Load a skill's instructions into the conversation (ADR-040)\n"
         "  /task <text>   Governed task: air-gapped verify + verdict + rollback proof (ADR-036)\n"
         "  quit           Exit litmus\n"
         "\n"

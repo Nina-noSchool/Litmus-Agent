@@ -35,6 +35,7 @@ class Agent:
         permission=None,
         hooks=None,
         system_extra: str = "",
+        skill_index: str = "",
     ):
         self.llm = llm
         self.tools = tools if tools is not None else ALL_TOOLS
@@ -45,6 +46,10 @@ class Agent:
         self.context = ContextManager(max_tokens=max_context_tokens)
         self.max_rounds = max_rounds
         self._system = system_prompt(self.tools)
+        # ADR-040：skill 索引启动时算好一次并常驻 system；不随 bash cd 重扫，
+        # 否则每轮前缀漂移会击穿 KV 缓存（ADR-034）
+        if skill_index:
+            self._system += "\n\n" + skill_index
         # N4（ADR-033）：用户追加的常驻指令段——每轮随 system 重注入
         if system_extra:
             self._system += "\n\n# User instructions\n" + system_extra

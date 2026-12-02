@@ -29,6 +29,7 @@ class Permission:
         "read_file", "glob", "grep", "todo_write",
         "agent",  # ADR-038：子代理只读化（read/grep/glob）后派生即探索，免审
         "gh_issue", "gh_ci",  # ADR-028：GitHub 只读工具；gh_pr_create 不在——对外变更需审批
+        "load_skill",  # ADR-040：只读加载 skill 正文，headless / plan 模式均可
     })
 
     # __init__: 初始化授权回调、白名单与持久化存储
