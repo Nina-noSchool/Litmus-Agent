@@ -396,6 +396,55 @@ def test_grep_skips_junk_dirs_inside_root(tmp_path):
     assert "node_modules" not in r
 
 
+def test_grep_context_includes_surrounding_lines(tmp_path):
+    f = tmp_path / "code.py"
+    f.write_text("before\nTARGET\nafter\n", encoding="utf-8")
+    r = get_tool("grep").execute(pattern="TARGET", path=str(f), context=1)
+    # 命中行用 ':'，上下文行用 '-'
+    assert ":2: TARGET" in r
+    assert "-1- before" in r
+    assert "-3- after" in r
+    assert len(r.splitlines()) == 3
+
+
+def test_grep_context_merges_overlapping_windows(tmp_path):
+    f = tmp_path / "code.py"
+    f.write_text("l1\nl2\nHIT\nl4\nHIT\nl6\nl7\n", encoding="utf-8")
+    r = get_tool("grep").execute(pattern="HIT", path=str(f), context=1)
+    lines = [ln for ln in r.splitlines() if ln and ln != "--"]
+    # 两个窗口重叠/相邻应合并成一块，l4 只出现一次
+    assert sum(1 for ln in lines if "l4" in ln) == 1
+    assert r.count(":3: HIT") == 1 and r.count(":5: HIT") == 1
+
+
+def test_grep_context_clamps_at_file_bounds(tmp_path):
+    f = tmp_path / "code.py"
+    f.write_text("FIRST\nx\n", encoding="utf-8")
+    r = get_tool("grep").execute(pattern="FIRST", path=str(f), context=5)
+    assert ":1: FIRST" in r
+    assert "-0-" not in r  # 不能越到第 0 行
+
+
+def test_grep_context_clamped_to_max(tmp_path):
+    f = tmp_path / "code.py"
+    # 第 1..59 行是 l1..l59，第 60 行是 HIT
+    f.write_text("\n".join(f"l{i}" for i in range(1, 60)) + "\nHIT\n", encoding="utf-8")
+    r = get_tool("grep").execute(pattern="HIT", path=str(f), context=999)
+    # 上限 20：命中行 + 前 20 行 = 21 行；l39 不应出现
+    got = [ln for ln in r.splitlines() if ln.startswith(str(f))]
+    assert len(got) == 21
+    assert "-39- l39" not in r
+    assert "-40- l40" in r
+
+
+def test_grep_context_invalid_value_falls_back_to_zero(tmp_path):
+    f = tmp_path / "code.py"
+    f.write_text("a\nHIT\nb\n", encoding="utf-8")
+    r = get_tool("grep").execute(pattern="HIT", path=str(f), context="not-a-number")
+    assert ":2: HIT" in r
+    assert "-1- a" not in r
+
+
 # --- agent tool ---
 
 def test_agent_tool_schema():

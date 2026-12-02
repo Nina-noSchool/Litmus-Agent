@@ -23,6 +23,7 @@ from .hooks import load_hooks
 from .llm import LLM, LiteLLM
 from .mcp import load_mcp_tools
 from .permissions import DEFAULT_STORE, Permission
+from .projectrules import load_project_rules
 from .session import list_sessions, load_session, save_session
 from .skills import discovered_skills, render_index
 from .tools import ALL_TOOLS
@@ -136,6 +137,7 @@ def main():
         hooks=load_hooks(),
         system_extra=getattr(args, "append_system_prompt", "") or "",
         skill_index=render_index(discovered_skills()),
+        project_rules=load_project_rules(),
     )
 
     # 恢复已保存的会话：把上次的 messages 与模型塞回 agent，实现续聊

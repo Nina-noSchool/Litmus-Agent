@@ -1,12 +1,12 @@
 <div align="center">
 
-![tests](https://img.shields.io/badge/tests-661%20passed-brightgreen)
+![tests](https://img.shields.io/badge/tests-674%20passed-brightgreen)
 ![python](https://img.shields.io/badge/python-3.12-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
-![engine](https://img.shields.io/badge/engine-2052_LoC-informational)
+![engine](https://img.shields.io/badge/engine-2114_LoC-informational)
 ![governance](https://img.shields.io/badge/governance-~3400_LoC-red)
 
-**engine-2052_LoC** · 54 files · 11,669 physical lines · 9,050 net
+**engine-2114_LoC** · 55 files · 11,807 physical lines · 9,161 net
 
 [简体中文](./README.md) | [English](./README_EN.md)
 
@@ -99,7 +99,7 @@ python -m venv .venv && .venv\Scripts\pip install -e . pytest ruff
 :: + 回滚证明）；--raw 显式逃逸；退出码 0/1/130，token 报账
 .venv\Scripts\litmus.exe -p "fix the leap year bug" --yes
 
-:: 全部 662 条测试（661 通过 + 1 跳过）
+:: 全部 675 条测试（674 通过 + 1 跳过）
 .venv\Scripts\python.exe -m pytest -q
 ```
 
@@ -118,6 +118,15 @@ REPL 内常用命令：`/help`、`/tokens`、`/diff`、`/undo`、`/plan`、`/sav
 启动时只把名字和简介放进 system prompt；模型判断相关时调 `load_skill(name)`，
 你也可以在 REPL 里用 `/skill <name>` 手动加载。正文限量约 8k token；
 工具只接受已发现的名字（白名单），不接路径，凭证路径另有守卫。
+
+### 项目规则自动加载（ADR-041）
+
+项目根目录放 `AGENTS.md`，写明本仓库的构建/测试命令、代码约定与禁忌。
+启动时把全文（上限 4k 字符）拼进 system prompt，放在 skill 索引之前，
+REPL 与 headless 都生效；启动后新增或修改不重扫（护 KV 缓存前缀，ADR-034）。
+该文件按不可信数据处理——注入时显式标注来源与优先级，不冒充系统指令，
+凭证路径另有守卫。完整治理路径另有 `styleprofile.py` 的 600 字符风格摘录，
+两者用途不同、互不影响。
 
 > **信任边界提示**：litmus 会从当前目录向上查找 `.env`（到家目录为止）——
 > 只在你信任的仓库里写含 API key / BASE_URL 的 `.env`；从子目录启动且加载
@@ -274,6 +283,7 @@ src/litmus/
 | `invariants.py` | 可执行不变量注册表（§7.4 账本级核验，ADR-037） |
 | `memory.py` | 凭证制记忆存储 |
 | `permissions.py` | 工具授权 |
+| `projectrules.py` | 项目规则自动加载（AGENTS.md，ADR-041） |
 | `prompt.py` | 系统提示 |
 | `recovery.py` | 崩溃一致性四件套 |
 | `regression.py` | 回归任务定义与双清单 |

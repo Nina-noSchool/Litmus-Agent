@@ -36,6 +36,7 @@ class Agent:
         hooks=None,
         system_extra: str = "",
         skill_index: str = "",
+        project_rules: str = "",
     ):
         self.llm = llm
         self.tools = tools if tools is not None else ALL_TOOLS
@@ -46,6 +47,10 @@ class Agent:
         self.context = ContextManager(max_tokens=max_context_tokens)
         self.max_rounds = max_rounds
         self._system = system_prompt(self.tools)
+        # ADR-041：项目规则（仓库自带 AGENTS.md，不可信数据）启动时拼一次；
+        # 放在 skill 索引之前，让项目约定先于能力清单。同样不随 cd 重扫。
+        if project_rules:
+            self._system += "\n\n" + project_rules
         # ADR-040：skill 索引启动时算好一次并常驻 system；不随 bash cd 重扫，
         # 否则每轮前缀漂移会击穿 KV 缓存（ADR-034）
         if skill_index:
