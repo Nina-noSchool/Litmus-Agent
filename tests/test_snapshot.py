@@ -170,7 +170,7 @@ def test_l4_fold_expandable(tmp_path):
 
     folded = msgs[1]["content"]
     assert "output spilled" in folded and "TAIL-MARKER" in folded  # 指针 + 首尾预览
-    artifact = tmp_path / "artifacts" / "tool-output.log"
+    artifact = next((tmp_path / "artifacts").glob("tool-output-*.log"))
     assert artifact.read_text(encoding="utf-8") == content  # 展开 = 读全文
 
 

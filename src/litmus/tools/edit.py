@@ -7,7 +7,6 @@
 """
 
 import difflib
-from pathlib import Path
 from typing import ClassVar
 
 from ..checkpoints import record as _record_checkpoint

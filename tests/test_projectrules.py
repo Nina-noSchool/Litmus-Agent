@@ -1,6 +1,5 @@
 """Project rules autoload from AGENTS.md into system prompt (ADR-041)."""
 
-from pathlib import Path
 
 import litmus.projectrules as pr_mod
 from litmus import Agent

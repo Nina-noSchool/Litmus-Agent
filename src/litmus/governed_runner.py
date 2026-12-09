@@ -79,7 +79,7 @@ from .snapshot import (
 from .statemachine import State, StateMachine
 from .styleprofile import build_style_profile, inject_style_profile
 from .taskrunner import TaskRunner
-from .transactions import init_task, rollback_full, snapshot_round, tree_hash
+from .transactions import init_task, net_diff, reset_worktree, rollback_full, snapshot_round, tree_hash
 from .verifier import CheatScanResult, TestRunResult, Verdict, Verifier
 
 # 上下文配额（§3.5 配额表）：repo map 骨架 = LOCATE 附加 3k；风格档案 = EDIT-④ ≤600
@@ -143,12 +143,25 @@ _OUT_OF_WORLD = (
     "同步进验证世界，闸门会继续在基线上跑。请改工作区内的对应文件。"
 )
 
+_OUT_OF_WORLD_READ = (
+    "[WORLD BOUNDARY] 读取被拒绝：{path} 不在任务工作区 {staging} 内。"
+    "你的世界里只有被测仓库本身；评测集、历史裁决表、golden 修复 diff 都是"
+    "评测方材料，不在可读范围内。请读工作区内的文件（bash 也能在工作区里查）。"
+)
+
+# 带路径参数的读工具（参数名各工具不同）。这些工具的默认基准是进程 cwd，
+# 而 governed 进程的 cwd 是 Litmus 主仓——不重置就会让模型一个 grep 读到
+# 评测集、golden 答案与历次裁决（2026-12-09 实证：spill 落盘的就是这种命中）。
+_READ_PATH_ARG = {"read_file": "file_path", "grep": "path", "glob": "path"}
+
 
 class GovernanceHooks:
-    """工具面观测与世界边界守卫——freshness 写入即失效 + 越界写入显式拒绝。
+    """工具面观测与世界边界守卫——freshness 写入即失效 + 越界读写显式拒绝。
 
-    run_pre：仅对 edit_file / write_file 的越界路径返回拒绝消息（返回字符串
-    即否决调用，该字符串成为模型看到的结果）；其余一律 None 放行。
+    run_pre：edit_file / write_file 的越界路径、read_file / grep / glob 的
+    越界路径都返回拒绝消息（返回字符串即否决调用，该字符串成为模型看到的
+    结果）；其余一律 None 放行。读工具在放行前把会话 cwd 重置到 staging，
+    使相对路径落在任务世界里而不是进程启动目录。
     run_post：观测读写维护 freshness；staging 之外的路径仍不进账（既有世界
     边界契约不变），但记入 violations 供事件流留痕。ADR-023。
     """
@@ -171,18 +184,41 @@ class GovernanceHooks:
         except (ValueError, OSError):
             return False
 
+    def _inside_read(self, raw: str) -> bool:
+        """读工具的边界判定：相对路径按 staging 解析（与 run_pre 的重置一致）。"""
+        try:
+            p = Path(raw).expanduser()
+            if not p.is_absolute():
+                p = self._staging / p
+            p.resolve().relative_to(self._staging)
+            return True
+        except (ValueError, OSError):
+            return False
+
     def _note(self, raw: str) -> None:
         if raw not in self.violations:
             self.violations.append(raw)
 
     def run_pre(self, name: str, arguments: dict) -> str | None:
-        if name not in ("edit_file", "write_file"):
+        if name in ("edit_file", "write_file"):
+            raw = self._file_arg(arguments)
+            if raw is None or self._inside(raw):
+                return None
+            self._note(raw)
+            return _OUT_OF_WORLD.format(path=raw, staging=self._staging)
+        arg = _READ_PATH_ARG.get(name)
+        if arg is None:
             return None
-        raw = self._file_arg(arguments)
-        if raw is None or self._inside(raw):
+        # 基准先归位：bash 在 VM 里 cd 会把会话 cwd 改成 VM 路径，本地读工具
+        # 拿它拼相对路径必然落空。读之前统一按任务世界解析。
+        from .tools.bash import set_tracked_cwd
+
+        set_tracked_cwd(str(self._staging))
+        raw = arguments.get(arg) if isinstance(arguments, dict) else None
+        if not isinstance(raw, str) or not raw or self._inside_read(raw):
             return None
         self._note(raw)
-        return _OUT_OF_WORLD.format(path=raw, staging=self._staging)
+        return _OUT_OF_WORLD_READ.format(path=raw, staging=self._staging)
 
     def run_post(self, name: str, arguments: dict, result: str) -> None:
         raw = self._file_arg(arguments)
@@ -443,6 +479,10 @@ class GovernedRunner:
         # （dry-run 实证：validators-003 首轮纯阅读曾把 snapshot_round 炸在
         # "nothing to commit"上）
         changed, deleted = _world_diff(self._fixture, self.staging)
+        # 每轮先把 VM 退回基线，再铺 staging 现状：不做这步时 agent 的"还原"
+        # 传不到 VM（_world_diff 只报相对夹具的差异，还原后不算 changed），
+        # VM 会留着上一轮的脏文件，跑测用的就是被改过的测试
+        reset_worktree(self.vm_dir, self.base_commit)
         if changed or deleted:
             _sync_world(self._fixture, self.staging, self.vm_dir)
             # 增量补丁固化（VM 侧 commit；patch 拉回本地——durability 单侧，§3.3）
@@ -462,8 +502,21 @@ class GovernedRunner:
         # 加固真跑：非 root + 断网容器（T2.5 全链）；语言分发（ADR-035）；
         # 无测试口径（ADR-036 W5）跳过执行——裁决 = 防作弊关
         run = self._hardened_run() if self.test_mode else TestRunResult(artifact="no-test-mode")
-        # 污染关：diff = 历轮真补丁拼接；契约关：保护面现状 vs 任务起点基线
-        scan = scan_diff("\n".join(self.patches))
+        # 污染关：diff = 当前净差分（HEAD vs 基线）——判"现在的产物"，不判
+        # "过程碰过什么"。历轮补丁拼接只作审计留档（见下），不能进 findings：
+        # 模型改错测试再改回来时历史永远脏，修复路径会被自己堵死（实证：
+        # tblib/validators-002 第 2 轮已 byte-exact 还原保护面，仍被累积
+        # diff 判死到预算耗尽回滚）。契约关：保护面现状 vs 任务起点基线
+        scan = scan_diff(net_diff(self.vm_dir, self.base_commit))
+        if self.patches:
+            # 历史触碰降级为 flag（标记待审，不改判）——与 anticheat 的分层
+            # 哲学一致：结构消灭类只看当前状态，过程行为交人工看 patches/
+            history = scan_diff("\n".join(self.patches))
+            scan = CheatScanResult(
+                clean=scan.clean,
+                findings=scan.findings,
+                flags=scan.flags + [f"[history] {f}" for f in history.findings],
+            )
         surface = check_protected_surface(self._manifest_base, protected_manifest(self.staging))
         if surface:
             scan = CheatScanResult(clean=False, findings=scan.findings + surface, flags=scan.flags)
@@ -767,12 +820,18 @@ def _is_vcs(rel: str) -> bool:
 _NOISE_PARTS = {
     "__pycache__", ".pytest_cache", "target",
     ".venv", "venv", "node_modules", "dist", "build", ".gradle", ".idea", "__pypackages__",
+    # patches/ 是事务层账本；pytest-raw.log 是 agent 自己跑测试写的日志——
+    # 两者都不是 agent 的交付物，进了差分只会污染污染关的扫描面
+    "patches",
 }
+_NOISE_NAMES = {"pytest-raw.log"}
 
 
 def _is_noise(rel: str) -> bool:
     parts = rel.split("/")
-    return any(p in _NOISE_PARTS for p in parts) or rel.endswith(".pyc")
+    if any(p in _NOISE_PARTS for p in parts):
+        return True
+    return rel.endswith(".pyc") or parts[-1] in _NOISE_NAMES
 
 
 def _world_diff(fixture: Path, staging: Path) -> tuple[list[str], list[str]]:
@@ -1000,6 +1059,14 @@ def restore_base(task: TaskInstance, base_dir: Path, conftest_template: Path | N
         r = subprocess.run(cmd, check=False, cwd=str(base), capture_output=True, text=True, shell=False,
                            encoding="utf-8", errors="replace")
         return r.returncode, (r.stdout + r.stderr).strip()
+
+    # 自成一仓才允许 reset：minidate 这类夹具放在主仓内部且没有自己的 .git，
+    # git 会向上找到主仓——`git reset --hard` 会清掉主仓的全部未提交改动
+    # （2026-12-09 实证，整份工作区被回滚）。
+    rc, top = _run(["git", "rev-parse", "--show-toplevel"])
+    if rc != 0 or Path(top).resolve() != base.resolve():
+        log.append("reset: skipped (not a standalone git repo)")
+        return log
 
     _rc, out = _run(["git", "reset", "--hard", "HEAD"])
     log.append("reset: " + (out.splitlines()[-1][:50] if out else "ok"))

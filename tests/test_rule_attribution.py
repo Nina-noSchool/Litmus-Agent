@@ -96,6 +96,9 @@ def test_governed_payload_records_rule(tmp_path):
     ])
     gov.run_pytest_hardened = lambda tid, image, targets="tests", timeout=600: next(runs)
     gov.snapshot_round = lambda vm_dir, n: f"patch-{n}"
+    gov.net_diff = lambda vm_dir, base_commit: ""
+    gov.reset_worktree = lambda vm_dir, base_commit: None
+    gov.reset_worktree = lambda vm_dir, base_commit: None
 
     gr = GovernedRunner(TASK, monkey_fixture, "img", None, store, staging=tmp_path / "staging")
 

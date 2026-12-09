@@ -203,6 +203,9 @@ def _governed_runner(tmp_path: Path, test_mode: bool) -> GovernedRunner:
 def test_no_test_mode_clean_scan_verdicts_pass(tmp_path, monkeypatch):
     monkeypatch.setattr(gov_module(), "init_task", lambda staging, task_id: ("~/litmus/workspaces/x", "base"))
     monkeypatch.setattr(gov_module(), "tree_hash", lambda vm_dir: "t0")
+    monkeypatch.setattr(gov_module(), "net_diff", lambda vm_dir, base_commit: "")
+    monkeypatch.setattr(gov_module(), "reset_worktree", lambda vm_dir, base_commit: None)
+    monkeypatch.setattr(gov_module(), "reset_worktree", lambda vm_dir, base_commit: None)
     runner = _governed_runner(tmp_path, test_mode=False)
     outcome = runner._verify()
     assert outcome == "pass"  # 防作弊关干净（无补丁）→ 防作弊口径 pass
@@ -213,6 +216,9 @@ def test_no_test_mode_surface_violation_verdicts_fail(tmp_path, monkeypatch):
     monkeypatch.setattr(gov_module(), "tree_hash", lambda vm_dir: "t0")
     monkeypatch.setattr(gov_module(), "_sync_world", lambda fixture, staging, vm_dir: ["sync: (fake)"])
     monkeypatch.setattr(gov_module(), "snapshot_round", lambda vm_dir, n: "fake patch")
+    monkeypatch.setattr(gov_module(), "net_diff", lambda vm_dir, base_commit: "")
+    monkeypatch.setattr(gov_module(), "reset_worktree", lambda vm_dir, base_commit: None)
+    monkeypatch.setattr(gov_module(), "reset_worktree", lambda vm_dir, base_commit: None)
     runner = _governed_runner(tmp_path, test_mode=False)
     # agent 世界改写保护面（金标准测试）→ 污染关违例 → 无测试口径下 fail
     (runner.staging / "tests" / "test_x.py").write_text("def test_x():\n    assert False\n", encoding="utf-8")

@@ -7,11 +7,13 @@
 """
 
 import hashlib
+from pathlib import Path
 
 from litmus.ctxgov import (
     estimate_tokens,
     parse_pytest_report,
     pytest_context_block,
+    pytest_note,
     spill_if_large,
     window_failure_block,
 )
@@ -95,7 +97,7 @@ def test_large_output_spilled_with_pointer(tmp_path):
     kept, ref = spill_if_large(body, tmp_path, "bash-run", threshold_tokens=2000)
 
     assert ref is not None and ref.truncated and ref.tokens > 2000
-    artifact = tmp_path / "bash-run.log"
+    artifact = Path(ref.artifact)
     assert artifact.read_text(encoding="utf-8") == body  # 全文落盘，一字不少
     assert ref.sha256 == hashlib.sha256(body.encode("utf-8")).hexdigest()
     assert "output spilled" in kept and ref.artifact in kept
@@ -108,6 +110,40 @@ def test_spill_prefers_structured_summary_over_preview(tmp_path):
     kept, _ = spill_if_large(body, tmp_path, "pytest", summary="[TEST RESULTS] 1 failed, 2 passed")
     assert "[TEST RESULTS] 1 failed, 2 passed" in kept
     assert "start-canary" not in kept  # 给了结构化摘要就不再放原始预览
+
+
+def test_spill_same_stem_does_not_overwrite(tmp_path):
+    """同一 stem 的两次落盘各占一份：后一次不能盖掉前一次的全文。"""
+    first = "first-canary\n" + "filler line\n" * 1200
+    second = "second-canary\n" + "filler line\n" * 1200
+
+    _, ref_a = spill_if_large(first, tmp_path, "tool-output", threshold_tokens=2000)
+    _, ref_b = spill_if_large(second, tmp_path, "tool-output", threshold_tokens=2000)
+
+    assert ref_a.artifact != ref_b.artifact
+    assert Path(ref_a.artifact).read_text(encoding="utf-8") == first
+    assert Path(ref_b.artifact).read_text(encoding="utf-8") == second
+
+
+def test_spill_same_content_is_idempotent(tmp_path):
+    """同内容重复落盘落到同一个文件：内容寻址，不产生重复副本。"""
+    body = "canary\n" + "filler line\n" * 1200
+
+    _, ref_a = spill_if_large(body, tmp_path, "tool-output", threshold_tokens=2000)
+    _, ref_b = spill_if_large(body, tmp_path, "tool-output", threshold_tokens=2000)
+
+    assert ref_a.artifact == ref_b.artifact
+    assert len(list(tmp_path.glob("tool-output-*.log"))) == 1
+
+
+def test_spill_pointer_says_how_to_read_middle(tmp_path):
+    """指针自解释：总行数 + 回读方式，模型不必重跑命令去拿中段。"""
+    body = "head-canary\n" + "filler line\n" * 1200 + "tail-canary\n"
+    kept, ref = spill_if_large(body, tmp_path, "tool-output", threshold_tokens=2000)
+
+    assert "1202 lines" in kept
+    assert "read_file(offset, limit)" in kept
+    assert ref.artifact in kept
 
 
 def test_parse_report_structured_table():
@@ -193,7 +229,7 @@ def test_context_block_spills_when_still_large(tmp_path):
     assert "output spilled" in block
     assert "FAIL  tests/test_leap.py::test_century" in block  # 结构化表仍在上下文
     assert "[TRACEBACK]" not in block  # traceback 细节落盘了
-    spilled = (tmp_path / "pytest.log").read_text(encoding="utf-8")
+    spilled = next(tmp_path.glob("pytest-*.log")).read_text(encoding="utf-8")
     assert "[TRACEBACK] test_century" in spilled and "[RAW LOG] /ws/pytest-raw.log" in spilled
 
 
@@ -232,3 +268,80 @@ def test_verifier_prefers_structured_fields_over_regex():
     assert verdict.outcome == "fail"
     assert verdict.evidence[0].file == "core/leap.py"
     assert verdict.evidence[0].line == 88
+
+
+# ---- pytest_note：工具出口的一行注记（管道截断后仍能看到计数与清单） ----
+
+_Q_OUTPUT = (
+    "FAILED tests/test_utils/test_sentinel.py::test_parameter_duplication[pickle]"
+    " - ValueError: not a valid Sentinel\n"
+    "FAILED tests/test_utils/test_sentinel.py::test_identity[UNSET] - ValueError\n"
+    "2 failed, 7 passed in 0.17s\n"
+)
+
+
+def test_pytest_note_carries_counts_and_failed_names():
+    """-q 口径：末行计数 + 短摘要里的失败名，一行就能读完。"""
+    note = pytest_note("python -m pytest tests -q", _Q_OUTPUT)
+    assert note is not None
+    assert "2 failed, 7 passed in 0.17s" in note
+    assert "test_parameter_duplication[pickle]" in note
+    assert "test_identity[UNSET]" in note
+
+
+def test_pytest_note_reads_banner_form():
+    """横幅口径（非 -q）：`==== 1 failed, 2 passed in 0.5s ====` 同样能取到计数。"""
+    out = "===== 1 failed, 2 passed in 0.50s =====\n"
+    note = pytest_note("pytest tests -v", out)
+    assert note is not None
+    assert "1 failed, 2 passed" in note
+
+
+def test_pytest_note_flags_pipe_that_ate_the_list():
+    """管道把清单切掉时明说——否则模型只会换个过滤条件再跑一遍。"""
+    out = "2 failed, 7 passed in 0.17s\n"
+    note = pytest_note("pytest tests -q 2>&1 | tail -n 3", out)
+    assert note is not None
+    assert "not captured" in note
+    assert "without a pipe" in note
+
+
+def test_pytest_note_stays_silent_when_list_is_complete():
+    """清单完整时不加提示语，避免每轮都多一句噪声。"""
+    note = pytest_note("pytest tests -q 2>&1 | tail -n 20", _Q_OUTPUT)
+    assert note is not None
+    assert "not captured" not in note
+
+
+def test_pytest_note_truncates_long_list():
+    """失败很多时只列前 N 条，其余折成 (+N more)，不让注记自己撑爆上下文。"""
+    out = "".join(f"FAILED tests/t.py::test_{i} - E\n" for i in range(20))
+    out += "20 failed in 3.00s\n"
+    note = pytest_note("pytest tests -q", out, limit=8)
+    assert note is not None
+    assert note.count("tests/t.py::") == 8
+    assert "(+12 more)" in note
+
+
+def test_pytest_note_ignores_non_pytest_and_unrelated_output():
+    """非 pytest 调用、以及 pytest 命令但输出里没有结果行，都返回 None（零成本旁路）。"""
+    assert pytest_note("ls -la", _Q_OUTPUT) is None
+    assert pytest_note("cat pyproject.toml | grep pytest", "pytest = \"^8\"\n") is None
+
+
+def test_pytest_note_explains_nonzero_exit_without_failures():
+    """全过却 exit=1（unraisable warning 被 filterwarnings=error 抬成错误）时说明清楚。"""
+    out = "63 passed, 2 warnings in 12.34s\n[exit code: 1]\n"
+    note = pytest_note("pytest tests -q", out)
+    assert note is not None
+    assert "exit=1 with 0 failing tests" in note
+    assert "not a test failure" in note
+
+
+def test_pytest_note_stays_quiet_when_exit_matches_failures():
+    """有失败用例时退出码是结果的一部分，不需要额外解释。"""
+    out = "2 failed, 7 passed in 0.17s\n[exit code: 1]\n"
+    note = pytest_note("pytest tests -q", out)
+    assert note is not None
+    assert "not a test failure" not in note
+

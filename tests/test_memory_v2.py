@@ -139,6 +139,8 @@ def vm(monkeypatch):
     fake = FakeVM()
     monkeypatch.setattr(gov, "init_task", fake.init_task)
     monkeypatch.setattr(gov, "snapshot_round", fake.snapshot_round)
+    monkeypatch.setattr(gov, "net_diff", fake.net_diff)
+    monkeypatch.setattr(gov, "reset_worktree", fake.reset_worktree)
     monkeypatch.setattr(gov, "rollback_full", fake.rollback_full)
     monkeypatch.setattr(gov, "tree_hash", fake.tree_hash)
     monkeypatch.setattr(gov, "run_pytest_hardened", fake.run_pytest_hardened)

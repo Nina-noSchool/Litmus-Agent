@@ -603,3 +603,24 @@ def test_sub_agent_restores_parent_cwd(tmp_path):
         assert bash_mod.get_tracked_cwd() == parent_cwd
     finally:
         bash_mod._local.cwd = saved
+
+
+def test_bash_flags_cmd_shell_fallback():
+    """降级到 cmd.exe 时首行点明——否则模型只能把 shell 当黑盒逐条试语义。"""
+    from unittest import mock
+
+    bash = get_tool("bash")
+    with mock.patch("litmus.tools.bash.posix_shell_missing", return_value=True):
+        r = bash.execute(command="echo hello")
+    assert r.startswith("[shell: cmd.exe")
+    assert "hello" in r
+
+
+def test_bash_stays_silent_when_git_bash_present():
+    from unittest import mock
+
+    bash = get_tool("bash")
+    with mock.patch("litmus.tools.bash.posix_shell_missing", return_value=False):
+        r = bash.execute(command="echo hello")
+    assert "[shell:" not in r
+

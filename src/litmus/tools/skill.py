@@ -9,6 +9,8 @@
 保证与 system prompt 里的 skill 索引同源；显式传 skills 仅供测试注入。
 """
 
+from typing import ClassVar
+
 from ..skills import Skill, discovered_skills, load_body
 from .base import Tool
 
@@ -19,7 +21,7 @@ class LoadSkillTool(Tool):
         "Load a skill's full instructions by name. Use it when a listed skill "
         "matches the task. Only discovered skill names are accepted."
     )
-    parameters = {
+    parameters: ClassVar[dict] = {
         "type": "object",
         "properties": {
             "name": {"type": "string", "description": "Name of the skill to load."},

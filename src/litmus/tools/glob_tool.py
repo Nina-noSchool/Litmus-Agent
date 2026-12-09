@@ -1,6 +1,5 @@
 """文件模式匹配。"""
 
-from pathlib import Path
 from typing import ClassVar
 
 from .base import Tool, resolve_tool_path

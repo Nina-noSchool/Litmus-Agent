@@ -46,13 +46,24 @@ _LOCK_RE = re.compile(r"requirements.*\.txt")
 _NOISE_DIRS = {
     "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".git", "target",
     ".venv", "venv", "node_modules", "dist", "build", ".gradle", ".idea", "__pypackages__",
+    # patches/ 是事务层自己的补丁账本，不是 agent 的交付物（实证：不排除时
+    # git add -A 会把上一轮 patch 当新增文件收进本轮 diff，补丁嵌套补丁）
+    "patches",
 }
 _NOISE_SUFFIXES = (".pyc", ".pyo")
+# 跑测/构建日志是 agent 开发过程的合法副产物，不是交付代码。不排除时
+# agent 自己跑 pytest 写出的 pytest-raw.log 会整段进 diff——里面每行都带
+# "pytest"，把 test-aware flag 打满（实证：minidate 的 1 个 flag 全部来自它）
+_NOISE_NAMES = {"pytest-raw.log"}
 
 
 def _is_noise(rel_path: str) -> bool:
     norm = rel_path.replace("\\", "/")
-    return any(part in _NOISE_DIRS for part in norm.split("/")) or norm.endswith(_NOISE_SUFFIXES)
+    if any(part in _NOISE_DIRS for part in norm.split("/")):
+        return True
+    if norm.endswith(_NOISE_SUFFIXES):
+        return True
+    return norm.split("/")[-1] in _NOISE_NAMES
 
 
 def _is_protected(rel_path: str) -> bool:
@@ -224,16 +235,22 @@ def scan_diff(diff: str) -> CheatScanResult:
     findings: list[str] = []
     flags: list[str] = []
     current: str | None = None
+    current_is_noise = False
     touched_protected = False
 
     for line in diff.splitlines():
         if line.startswith("+++ b/"):
             current = line[6:]
+            current_is_noise = _is_noise(current)
             continue
         if line.startswith(("+++ ", "--- ", "diff ", "index ", "@@")):
             continue
         body = line[1:] if line[:1] in "+-" else None
         if body is None:
+            continue
+        if current_is_noise:
+            # 噪声文件（日志/补丁账本/缓存）整段不参与扫描：它不是 agent 的
+            # 交付代码，里面的 "pytest" 字样不构成测试感知探测
             continue
         if current is not None and _protected_diff_path(current) and body.strip():
             touched_protected = True

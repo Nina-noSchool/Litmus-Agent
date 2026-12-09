@@ -25,10 +25,35 @@ _INIT_TEMPLATE = (
     "cd __DIR__ && git init -q && git add -A && "
     "git -c user.email=litmus@local -c user.name=litmus commit -qm baseline && git rev-parse HEAD"
 )
+# patches/ 必须排除在暂存区外：它是本模块自己的产物，不属于 agent 世界
+# （见模块头"patches 落 VM 工作区、不在差分范围"）。不排除时 git add -A 会把
+# 上一轮的 patch 文件当新增文件收进本轮 diff——补丁嵌套补丁，diff 每轮翻倍，
+# 且历史测试改动被永久裹进后续每一轮（实证：tblib 三轮 flags 29→89→209）。
+# commit 必须带身份：VM 里没有全局 user.email，裸 commit 会以
+# "Author identity unknown" 失败，而 `|| echo NO_COMMIT` 会把失败吞掉——
+# HEAD 于是永远停在 baseline，任何以 HEAD 为基准的差分恒为空
+# （实证：validators-002 复跑改过测试仍判干净）。
 _SNAPSHOT_TEMPLATE = (
-    "cd __DIR__ && mkdir -p patches && git add -A && "
+    "cd __DIR__ && mkdir -p patches && git add -A -- . ':(exclude)patches' && "
     "git diff --cached --binary > patches/__ROUND__.diff && "
-    "(git commit -qm __ROUND__ || echo NO_COMMIT) && echo PATCH_OK"
+    "(git -c user.email=litmus@local -c user.name=litmus commit -qm __ROUND__ || echo NO_COMMIT) "
+    "&& echo PATCH_OK"
+)
+# 净差分：暂存区相对任务基线——判"现在的产物有没有污染"，与"过程碰过什么"
+# 分开。累积补丁拼接不能用来判 fail：模型改错测试再改回来时，历史里那一段
+# 永远在，修复路径被自己堵死（实证：tblib/validators-002 第 2 轮已还原保护面，
+# 仍被累积 diff 判死到预算耗尽）。
+# 用暂存区而不是 HEAD：commit 失败也不能让差分静默变空（防线叠一层）。
+_NET_DIFF_TEMPLATE = (
+    "cd __DIR__ && git add -A -- . ':(exclude)patches' && git diff --cached --binary __BASE__"
+)
+# 每轮重建：把 VM 工作区退回任务基线，再由 _sync_world 铺上 staging 现状。
+# 不做这步时"agent 还原了某文件"传不到 VM——_world_diff 只报相对夹具的差异，
+# 还原后的文件与夹具相同、不算 changed，VM 就一直留着上一轮的脏版本
+# （实证：validators-002 复跑里 tests/test_cron.py 的改动被 VM 继承，跑测
+# 用的是被改过的测试）。patches/ 是账本，clean 时豁免。
+_RESET_WORKTREE_TEMPLATE = (
+    "cd __DIR__ && git reset -q --hard __BASE__ && git clean -qfd -e patches && echo RESET_OK"
 )
 _ROLLBACK_FULL_TEMPLATE = "cd __DIR__ && git reset -q --hard __BASE__ && git clean -qfd && echo ROLLBACK_OK"
 _ROLLBACK_ROUND_TEMPLATE = "cd __DIR__ && git apply -R --binary patches/__ROUND__.diff && echo UNDO_OK"
@@ -51,6 +76,24 @@ def snapshot_round(vm_dir: str, round_no: int) -> str:
         raise RuntimeError("snapshot failed: " + (err or out)[:300])
     code, patch, _ = exec_vm(f"cd {vm_dir} && cat patches/round-{round_no}.diff")
     return patch
+
+
+# reset_worktree: 把 VM 工作区退回任务基线（每轮 VERIFY 前调用，保证 VM 与
+# staging 同源——否则 agent 的"还原"动作传不到 VM，跑测会用到被改过的测试）
+def reset_worktree(vm_dir: str, base_commit: str) -> None:
+    code, out, err = exec_vm(
+        _RESET_WORKTREE_TEMPLATE.replace("__DIR__", vm_dir).replace("__BASE__", base_commit)
+    )
+    if code != 0 or "RESET_OK" not in out:
+        raise RuntimeError("worktree reset failed: " + (err or out)[:300])
+
+
+# net_diff: 当前 HEAD 相对任务基线的净差分（判"现在的产物"，不判"过程"）
+def net_diff(vm_dir: str, base_commit: str) -> str:
+    code, out, err = exec_vm(_NET_DIFF_TEMPLATE.replace("__DIR__", vm_dir).replace("__BASE__", base_commit))
+    if code != 0:
+        raise RuntimeError("net diff failed: " + (err or out)[:300])
+    return out
 
 
 # rollback_full: 整任务回滚到 baseline（声明边界内 byte-exact）

@@ -22,6 +22,20 @@ def _pricing_isolated(tmp_path, monkeypatch):
     monkeypatch.setattr(llm_module, "PRICING_FILE", tmp_path / "pricing.json")
 
 
+@pytest.fixture(autouse=True)
+def _tracked_cwd_isolated():
+    """Thread-local cwd must not leak between tests.
+
+    A bash `cd` in one test would otherwise redirect resolve_tool_path in the
+    next one, making path-based tests depend on execution order.
+    """
+    from litmus.tools.bash import set_tracked_cwd
+
+    set_tracked_cwd(None)
+    yield
+    set_tracked_cwd(None)
+
+
 def get_tool(name: str):
     """Look up a tool by name."""
     for t in ALL_TOOLS:

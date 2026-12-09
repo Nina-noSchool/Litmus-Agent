@@ -66,6 +66,12 @@ def _parse_args():
     p.add_argument("--yes", action="store_true", help="Auto-approve every tool call (for scripts and CI)")
     p.add_argument("--demo", action="store_true", help="Run the offline scripted demo (no API key needed)")
     p.add_argument("-r", "--resume", metavar="ID", help="Resume a saved session")
+    p.add_argument("--max-rounds", type=int, metavar="N",
+                   help="Cap tool-call rounds (default: 50)")
+    p.add_argument("--max-time", type=float, metavar="SECONDS",
+                   help="Cap wall-clock session time in seconds (default: no limit)")
+    p.add_argument("--max-cost", type=float, metavar="USD",
+                   help="Cap estimated model spend in USD (default: no limit)")
     p.add_argument("-v", "--version", action="version", version=f"%(prog)s {__version__}")
     return p.parse_args()
 
@@ -138,6 +144,9 @@ def main():
         system_extra=getattr(args, "append_system_prompt", "") or "",
         skill_index=render_index(discovered_skills()),
         project_rules=load_project_rules(),
+        max_rounds=args.max_rounds if args.max_rounds is not None else 50,
+        max_time=args.max_time,
+        max_cost=args.max_cost,
     )
 
     # 恢复已保存的会话：把上次的 messages 与模型塞回 agent，实现续聊
@@ -590,6 +599,18 @@ def _show_help():
         "  /skill <name>  Load a skill's instructions into the conversation (ADR-040)\n"
         "  /task <text>   Governed task: air-gapped verify + verdict + rollback proof (ADR-036)\n"
         "  quit           Exit litmus\n"
+        "\n"
+        "[bold]Approval modes (chosen at launch, restart to switch):[/bold]\n"
+        "  litmus         Ask before each mutating tool call (default)\n"
+        "  litmus -p      One-shot: refuse mutations when nobody can answer\n"
+        "  litmus --yes   Allow every tool call without asking (scripts/CI)\n"
+        "  /plan          Toggle read-only plan mode within this session\n"
+        "\n"
+        "[bold]Budgets (set at launch, restart to change):[/bold]\n"
+        "  --max-rounds N   Stop after N tool-call rounds (default 50)\n"
+        "  --max-time S     Stop after S seconds of wall-clock time\n"
+        "  --max-cost USD   Stop when estimated spend exceeds USD\n"
+        "  First limit reached wins; a finished answer is never cut off.\n"
         "\n"
         "[bold]Input:[/bold]\n"
         "  Enter          Submit message\n"

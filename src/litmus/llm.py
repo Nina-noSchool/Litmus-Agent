@@ -12,6 +12,7 @@ OPENAI_BASE_URL 与 OPENAI_API_KEY，仅此而已。
 import json
 import time
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 
 from openai import APIConnectionError, APIError, APITimeoutError, BadRequestError, OpenAI, RateLimitError
@@ -51,7 +52,10 @@ class LLMResponse:
         return msg
 
 
-# 每百万 token 的价格：(输入, 输出)
+# 每百万 token 的价格，美元。条目有三种形态：
+#   (输入, 输出)                                  不区分缓存命中，输入全按未命中计
+#   (未命中, 输出, 命中)                          平价模型，命中单独计价
+#   (未命中, 输出, 命中, 峰未命中, 峰输出, 峰命中)  分峰谷模型（DeepSeek）
 # 来源：openai.com/api/pricing、api-docs.deepseek.com、platform.claude.com、
 #       platform.moonshot.ai、alibabacloud.com/help/en/model-studio
 _PRICING = {
@@ -67,7 +71,9 @@ _PRICING = {
     "gpt-4.1-nano": (0.1, 0.4),
     "gpt-4o": (2.5, 10),
     "gpt-4o-mini": (0.15, 0.6),
-    # DeepSeek
+    # DeepSeek（峰时为谷时两倍：UTC 01-04 与 06-10 的工作日，
+    # 即北京时间 9-12 点、14-18 点——白天跑评测基本都在峰时）
+    "deepseek-flash": (0.15, 0.60, 0.003, 0.30, 1.20, 0.006),
     "deepseek-chat": (0.27, 1.10),
     "deepseek-reasoner": (0.55, 2.19),
     # Anthropic Claude
@@ -87,15 +93,41 @@ _PRICING = {
 PRICING_FILE = Path.home() / ".litmus" / "pricing.json"
 
 
+# _is_peak: 分峰谷计价的模型当前是否处于峰时
+def _is_peak(now: datetime | None = None) -> bool:
+    """DeepSeek 峰时：UTC 工作日 01:00-04:00 与 06:00-10:00。
+
+    没有节假日表，中国法定节假日按工作日算——会按峰价估，偏保守。
+    """
+    now = now or datetime.now(timezone.utc)
+    if now.weekday() >= 5:
+        return False
+    return 1 <= now.hour < 4 or 6 <= now.hour < 10
+
+
+# _rates: 从价格条目取出 (未命中, 输出, 命中)，命中档缺失时为 None
+def _rates(pricing, peak: bool) -> tuple[float, float, float | None]:
+    """把三种价格条目归一成同一口径，供成本计算使用。"""
+    if len(pricing) >= 6:
+        miss, out, hit = pricing[3:6] if peak else pricing[:3]
+        return float(miss), float(out), float(hit)
+    if len(pricing) == 3:
+        return float(pricing[0]), float(pricing[1]), float(pricing[2])
+    return float(pricing[0]), float(pricing[1]), None
+
+
 # _load_pricing: 内置价格表叠加用户的 pricing.json 覆盖
 def _load_pricing() -> dict:
     """内置价格表叠加用户的 pricing.json：新增模型或价格变动无需等发版。
-    文件缺失或损坏时，只是退回内置价格。
+    文件缺失或损坏时，只是退回内置价格。覆盖条目同样支持三种形态，
+    形状不合法的单条跳过，不牵连整张表。
     """
     pricing = dict(_PRICING)
     try:
         overrides = json.loads(PRICING_FILE.read_text(encoding="utf-8"))
-        pricing.update({m: (float(r[0]), float(r[1])) for m, r in overrides.items()})
+        for model, entry in overrides.items():
+            if isinstance(entry, (list, tuple)) and len(entry) in (2, 3, 6):
+                pricing[model] = tuple(float(x) for x in entry)
     except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError):
         pass
     return pricing
@@ -142,15 +174,26 @@ class LLM:
     # estimated_cost: 按累计 token 与单价估算成本，无已知价格返回 None
     @property
     def estimated_cost(self) -> float | None:
-        """以美元计的粗略成本估算。模型没有已知价格时返回 None。"""
+        """以美元计的粗略成本估算。模型没有已知价格时返回 None。
+
+        命中与未命中分开计价：DeepSeek 的命中价约为未命中的 2%，全部按
+        未命中算会把账单高估数倍（实测 89% 命中时高 4.6 倍）。没有命中
+        档的价格条目退回"输入全按未命中价"，与旧口径一致。
+        """
         pricing = _load_pricing().get(self.model)
         if not pricing:
             return None
-        input_rate, output_rate = pricing
+        miss_rate, output_rate, hit_rate = _rates(pricing, _is_peak())
+        # getattr：旧实例/替身可能没这个计数，缺了按 0（等价于全未命中）
+        hits = max(0, getattr(self, "total_cache_hit_tokens", 0))
+        misses = max(0, self.total_prompt_tokens - hits)
+        # 命中档缺失时，命中部分也按未命中价计——总输入全额计费
+        hit_cost_rate = miss_rate if hit_rate is None else hit_rate
         return (
-            self.total_prompt_tokens * input_rate / 1_000_000
-            + self.total_completion_tokens * output_rate / 1_000_000
-        )
+            misses * miss_rate
+            + hits * hit_cost_rate
+            + self.total_completion_tokens * output_rate
+        ) / 1_000_000
 
     # chat: 发送消息、流式取回响应，并处理工具调用与提供方方言
     def chat(

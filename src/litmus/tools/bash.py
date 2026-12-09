@@ -14,7 +14,7 @@ import threading
 from typing import ClassVar
 
 from ..guards import touches_credentials
-from ..shell import run_shell
+from ..shell import posix_shell_missing, run_shell
 from .base import Tool
 
 # 跨命令追踪 cwd（Claude Code 也这么做）。线程局部，这样当代理并行执行
@@ -54,6 +54,14 @@ _DANGEROUS_PATTERNS = [
     (r"\bcurl\b.*\|\s*(sudo\s+)?(ba)?sh\b", "pipe curl to shell"),
     (r"\bwget\b.*\|\s*(sudo\s+)?(ba)?sh\b", "pipe wget to shell"),
 ]
+
+
+# 回退到 cmd.exe 时的首行提示：模型按 POSIX 写 `;`、`/c/...`、`$VAR` 会静默失败，
+# 而报错是参数级的（`unknown option -- m`），从错误本身看不出换了 shell。
+_CMD_SHELL_NOTE = (
+    "[shell: cmd.exe — `;` is not a separator, `/c/...` paths are invalid, "
+    "`$VAR` and single quotes are not expanded; use `&&` and `C:/...` paths]\n"
+)
 
 
 class BashTool(Tool):
@@ -116,6 +124,9 @@ class BashTool(Tool):
                 out += f"\n[stderr]\n{proc.stderr}"
             if proc.returncode != 0:
                 out += f"\n[exit code: {proc.returncode}]"
+            # 降级路径显式化：否则模型只能把 shell 当黑盒，逐条试语义
+            if posix_shell_missing():
+                out = _CMD_SHELL_NOTE + out
             # 保留头部与尾部，以保留最有用的信息
             if len(out) > 15_000:
                 out = (

@@ -38,17 +38,32 @@ def _git_bash() -> str | None:
     """
     if os.name != "nt":
         return None
-    candidate = os.path.join(
-        os.environ.get("ProgramFiles", r"C:\Program Files"), "Git", "bin", "bash.exe"
-    )
-    if os.path.isfile(candidate):
-        return candidate
+    candidates = [
+        os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "Git", "bin", "bash.exe")
+    ]
     git = shutil.which("git")
     if git:
-        derived = os.path.join(os.path.dirname(os.path.dirname(git)), "bin", "bash.exe")
-        if os.path.isfile(derived):
-            return derived
+        # 两种布局：标准安装是 <root>/cmd/git.exe，PortableGit 是
+        # <root>/mingw64/bin/git.exe。它们到 <root>/bin/bash.exe 的层级不同，
+        # 所以逐层试——靠单次推导会漏掉 PortableGit，然后静默退回 cmd.exe。
+        git_dir = os.path.dirname(git)
+        candidates.append(os.path.join(os.path.dirname(git_dir), "bin", "bash.exe"))
+        candidates.append(
+            os.path.join(os.path.dirname(os.path.dirname(git_dir)), "bin", "bash.exe")
+        )
+    bash = shutil.which("bash")
+    if bash:
+        candidates.append(bash)
+    for candidate in candidates:
+        if os.path.isfile(candidate):
+            return candidate
     return None
+
+
+# posix_shell_missing: Windows 上找不到 Git Bash，命令将回退到 cmd.exe
+def posix_shell_missing() -> bool:
+    """Windows 上找不到 Git Bash、只能回退平台默认 shell（cmd.exe）时为 True。"""
+    return os.name == "nt" and _git_bash() is None
 
 
 # run_shell: 执行一条 POSIX 命令；Windows 上有 Git Bash 时经由其执行

@@ -69,3 +69,58 @@ def test_posixify_rewrites_drive_paths():
     # shell escapes are not drive letters and stay untouched
     assert _posixify_drive_paths(r'echo "a\nb"') == r'echo "a\nb"'
     assert _posixify_drive_paths("ls /tmp && echo done") == "ls /tmp && echo done"
+
+
+def test_git_bash_finds_portable_git_layout(tmp_path):
+    """PortableGit 把 git 放在 <root>/mingw64/bin，bash 在 <root>/bin——差两层。"""
+    root = tmp_path / "PortableGit"
+    bash = root / "bin" / "bash.exe"
+    bash.parent.mkdir(parents=True)
+    bash.write_text("", encoding="utf-8")
+    git = root / "mingw64" / "bin" / "git.exe"
+    git.parent.mkdir(parents=True)
+    git.write_text("", encoding="utf-8")
+
+    def which(name):
+        return str(git) if name == "git" else None
+
+    _git_bash.cache_clear()
+    with (
+        mock.patch("litmus.shell.os.name", "nt"),
+        mock.patch.dict(os.environ, {"ProgramFiles": str(tmp_path / "nope")}),
+        mock.patch("litmus.shell.shutil.which", side_effect=which),
+    ):
+        assert _git_bash() == str(bash)
+    _git_bash.cache_clear()
+
+
+def test_git_bash_falls_back_to_bash_on_path(tmp_path):
+    """git 不在、但 PATH 上有 bash（内置 PortableGit 的 usr/bin）时仍应选中。"""
+    bash = tmp_path / "usr" / "bin" / "bash.exe"
+    bash.parent.mkdir(parents=True)
+    bash.write_text("", encoding="utf-8")
+
+    def which(name):
+        return str(bash) if name == "bash" else None
+
+    _git_bash.cache_clear()
+    with (
+        mock.patch("litmus.shell.os.name", "nt"),
+        mock.patch.dict(os.environ, {"ProgramFiles": str(tmp_path / "nope")}),
+        mock.patch("litmus.shell.shutil.which", side_effect=which),
+    ):
+        assert _git_bash() == str(bash)
+    _git_bash.cache_clear()
+
+
+def test_posix_shell_missing_only_when_nt_and_no_bash():
+    """只有 Windows 且真找不到 bash 才算降级；POSIX 平台永不算。"""
+    from litmus.shell import posix_shell_missing
+
+    with mock.patch("litmus.shell.os.name", "posix"), mock.patch("litmus.shell._git_bash", return_value=None):
+        assert posix_shell_missing() is False
+    with mock.patch("litmus.shell.os.name", "nt"), mock.patch("litmus.shell._git_bash", return_value=None):
+        assert posix_shell_missing() is True
+    with mock.patch("litmus.shell.os.name", "nt"), mock.patch("litmus.shell._git_bash", return_value=r"C:\Git\bin\bash.exe"):
+        assert posix_shell_missing() is False
+

@@ -1,6 +1,5 @@
 """文件读取（带行号）。"""
 
-from pathlib import Path
 from typing import ClassVar
 
 from ..guards import is_credential_path

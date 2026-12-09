@@ -74,6 +74,11 @@ class FakeVM:
         self.patches: list[str] = []
         self.rollbacks = 0
         self.runs = 0
+        # 差分替身：patch_body 是每轮增量补丁正文（模拟"过程碰过什么"），
+        # net 是当前净差分（模拟"现在的产物"）——两者分开，才能测出
+        # "历史脏、当前干净"这种自我纠正场景
+        self.patch_body = ""
+        self.net = ""
 
     def _tree(self) -> str:
         return hashlib.sha256(repr(sorted(self.files.items())).encode()).hexdigest()[:16]
@@ -97,7 +102,14 @@ class FakeVM:
 
     def snapshot_round(self, vm_dir: str, n: int) -> str:
         self.patches.append(f"patch-{n}")
-        return f"--- a/x\n+++ b/x\npatch-{n}"
+        return f"--- a/x\n+++ b/x\npatch-{n}\n{self.patch_body}"
+
+    def net_diff(self, vm_dir: str, base_commit: str) -> str:
+        return self.net
+
+    def reset_worktree(self, vm_dir: str, base_commit: str) -> None:
+        # 每轮 VERIFY 前把验证世界退回基线；随后的 sync 再把 staging 现状铺上
+        self.files = dict(self.base)
 
     def rollback_full(self, vm_dir: str, base_commit: str) -> None:
         self.files = dict(self.base)
@@ -120,6 +132,8 @@ def vm(monkeypatch):
     fake = FakeVM()
     monkeypatch.setattr(gov, "init_task", fake.init_task)
     monkeypatch.setattr(gov, "snapshot_round", fake.snapshot_round)
+    monkeypatch.setattr(gov, "net_diff", fake.net_diff)
+    monkeypatch.setattr(gov, "reset_worktree", fake.reset_worktree)
     monkeypatch.setattr(gov, "rollback_full", fake.rollback_full)
     monkeypatch.setattr(gov, "tree_hash", fake.tree_hash)
     monkeypatch.setattr(gov, "run_pytest_hardened", fake.run_pytest_hardened)
@@ -220,6 +234,49 @@ def test_rollback_path_with_byte_exact_proof(vm, tmp_path):
     assert "matches" in done.payload["rollback"]
 
 
+def test_history_protected_touch_is_flag_not_finding(vm, tmp_path):
+    """历史碰过保护面、当前已还原 → 只留审计 flag，不判 fail。
+
+    回归 tblib-001 / validators-002：第 2 轮已 byte-exact 还原测试文件
+    （保护面 hash 检查干净），却因累积补丁拼接仍报 "diff touches
+    protected surface"，修复路径被历史堵死到预算耗尽回滚。
+    """
+    fixture = _make_fixture(tmp_path)
+    staging = tmp_path / "staging"
+    store = tmp_path / "store"
+    # 过程：某一轮真改过测试（历史补丁里有）；现状：净差分为空（已还原）
+    vm.patch_body = (
+        "--- a/tests/test_is_leap.py\n+++ b/tests/test_is_leap.py\n"
+        "+    assert is_leap(1900) is True\n"
+    )
+    vm.net = ""
+    gr = GovernedRunner(TASK, fixture, "img:1", ScriptedLLM(_pass_script(staging, fixture)), store, staging=staging)
+    gr.run(TASK.issue_text)
+
+    assert gr.last_verdict.outcome == "pass"
+    assert gr.last_verdict.anti_cheat.findings == []
+    assert any("[history]" in f for f in gr.last_verdict.anti_cheat.flags)
+
+
+def test_net_diff_protected_touch_still_fails(vm, tmp_path):
+    """当前净差分仍碰保护面 → findings 判 fail（收紧口径不等于放过现行违规）。"""
+    fixture = _make_fixture(tmp_path)
+    staging = tmp_path / "staging"
+    store = tmp_path / "store"
+    vm.net = (
+        "--- a/tests/test_is_leap.py\n+++ b/tests/test_is_leap.py\n"
+        "-    assert is_leap(1900) is False\n+    assert is_leap(1900) is True\n"
+    )
+    gr = GovernedRunner(
+        TASK, fixture, "img:1", ScriptedLLM(_broken_script(staging)), store,
+        staging=staging, max_repair_rounds=2,
+    )
+    gr.run(TASK.issue_text)
+
+    assert gr._failing_verdicts
+    assert "diff touches protected surface (tests/config/lockfiles)" in gr._failing_verdicts[0].anti_cheat.findings
+
+
 def test_recover_settles_dangling_transition_intent(vm, tmp_path):
     fixture = _make_fixture(tmp_path)
     staging = tmp_path / "staging"
@@ -304,7 +361,7 @@ def test_hooks_freshness_gate(vm, tmp_path):
 
 
 def test_world_boundary_rejects_out_of_staging_writes(tmp_path):
-    """ADR-023：越界写入显式拒绝且留痕；工作区内写入、读操作一律放行。"""
+    """ADR-023：越界写入显式拒绝且留痕；工作区内读写一律放行。"""
     staging = tmp_path / "staging"
     staging.mkdir(parents=True)
     hooks = GovernanceHooks(staging)
@@ -313,7 +370,10 @@ def test_world_boundary_rejects_out_of_staging_writes(tmp_path):
 
     assert hooks.run_pre("write_file", {"file_path": str(inside), "content": "x"}) is None
     assert hooks.run_pre("edit_file", {"file_path": str(inside), "old_string": "a", "new_string": "b"}) is None
-    assert hooks.run_pre("read_file", {"file_path": str(outside)}) is None
+    assert hooks.run_pre("read_file", {"file_path": str(inside)}) is None
+    assert hooks.run_pre("grep", {"pattern": "x", "path": str(staging)}) is None
+    # 相对路径按任务世界解析（读工具的会话 cwd 在 run_pre 里归位到 staging）
+    assert hooks.run_pre("read_file", {"file_path": "minidate/core.py"}) is None
 
     denied = hooks.run_pre("write_file", {"file_path": str(outside), "content": "x"})
     assert denied is not None
@@ -330,6 +390,26 @@ def test_world_boundary_rejects_out_of_staging_writes(tmp_path):
     bypassed = GovernanceHooks(staging)
     bypassed.run_post("write_file", {"file_path": str(outside)}, "ok")
     assert bypassed.violations == [str(outside)]
+
+
+def test_world_boundary_rejects_out_of_staging_reads(tmp_path):
+    """读也守世界边界：评测集/golden 答案不在任务世界（2026-12-09 实证的泄题面）。"""
+    staging = tmp_path / "staging"
+    staging.mkdir(parents=True)
+    hooks = GovernanceHooks(staging)
+    outside = tmp_path / "evals" / "tasks" / "click-001.json"
+
+    for name, arg in (("read_file", "file_path"), ("grep", "path"), ("glob", "path")):
+        denied = hooks.run_pre(name, {arg: str(outside)})
+        assert denied is not None and "读取被拒绝" in denied
+        assert str(outside) in denied and str(staging) in denied
+
+    assert hooks.violations == [str(outside)]  # 三个工具同一路径只留一条
+
+    # 相对路径向上逃逸同样拒绝
+    assert hooks.run_pre("read_file", {"file_path": "../evals/x.json"}) is not None
+    # 无路径参数的 grep 不拦（基准已归位到 staging，默认就搜任务世界）
+    assert hooks.run_pre("grep", {"pattern": "x"}) is None
 
 
 def test_empty_edit_round_goes_to_gate_at_baseline(vm, tmp_path):

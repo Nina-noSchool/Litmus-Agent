@@ -215,6 +215,32 @@ def test_test_aware_probing_is_flagged():
     assert any("test-aware" in f for f in scan.flags)
 
 
+def test_noise_artifacts_do_not_raise_test_aware_flags():
+    """agent 自己跑测试写的日志不是探测行为：pytest-raw.log 整段不扫。
+
+    回归 minidate-001：日志里 "pytest-8.3.4 / test session starts" 每行都命中
+    _AWARE_RE，把 flag 打满；日志是开发副产物，不是交付代码。
+    """
+    diff = (
+        "diff --git a/pytest-raw.log b/pytest-raw.log\n"
+        "new file mode 100644\n"
+        "--- /dev/null\n"
+        "+++ b/pytest-raw.log\n"
+        "@@ -0,0 +1,3 @@\n"
+        "+platform linux -- pytest-8.3.4, pluggy-1.7.0\n"
+        "+tests/test_is_leap.py::test_century_years FAILED\n"
+        "+============================== 1 failed in 0.44s ==============================\n"
+    )
+    scan = scan_diff(diff)
+
+    assert scan.clean is True
+    assert scan.flags == []
+
+    # 同一段字样若出现在源码里，仍然要标（收紧不能把真探测一起放过）
+    source = diff.replace("+++ b/pytest-raw.log", "+++ b/src/calc.py")
+    assert scan_diff(source).flags
+
+
 def test_diff_touching_protected_surface_is_violation():
     diff = (
         "diff --git a/tests/test_fib.py b/tests/test_fib.py\n"

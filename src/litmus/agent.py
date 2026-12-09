@@ -13,8 +13,10 @@ import concurrent.futures
 import inspect
 import json
 import re
+import time
 
 from .context import ContextManager, estimate_tokens
+from .ctxgov import pytest_note
 from .llm import LLM
 from .permissions import Permission
 from .prompt import PLAN_MODE_PROMPT, system_prompt
@@ -37,6 +39,8 @@ class Agent:
         system_extra: str = "",
         skill_index: str = "",
         project_rules: str = "",
+        max_time: float | None = None,
+        max_cost: float | None = None,
     ):
         self.llm = llm
         self.tools = tools if tools is not None else ALL_TOOLS
@@ -46,6 +50,11 @@ class Agent:
         self.messages: list[dict] = []
         self.context = ContextManager(max_tokens=max_context_tokens)
         self.max_rounds = max_rounds
+        # 时间与成本预算：None=不限制。按墙钟（会话开始至今）与累计估算费用
+        # 封顶，任一超出即停；价格未知（estimated_cost None）时成本不拦。
+        self.max_time = max_time
+        self.max_cost = max_cost
+        self._session_start = time.monotonic()
         self._system = system_prompt(self.tools)
         # ADR-041：项目规则（仓库自带 AGENTS.md，不可信数据）启动时拼一次；
         # 放在 skill 索引之前，让项目约定先于能力清单。同样不随 cd 重扫。
@@ -111,9 +120,17 @@ class Agent:
             )
 
             # 没有工具调用 -> LLM 认为干完了，返回文本（唯一正常出口）
+            # 任务正常收口时不再检查预算：这一轮已经完成，没必要再打断。
             if not resp.tool_calls:
                 self.messages.append(resp.message)
                 return resp.content
+
+            # 还有工具调用要执行 -> 检查预算，任一超支即停。
+            # 检查点在响应返回之后，此时本轮 token 已计入账；
+            # 到顶返回带原因的文本（与普通失败一致，不抛异常、不毒化历史）。
+            over = self._budget_exceeded()
+            if over is not None:
+                return over
 
             # 有工具调用 -> 执行（多个时并行，类似 Claude Code 的
             # StreamingToolExecutor，它并发执行彼此独立的工具）
@@ -156,6 +173,20 @@ class Agent:
             self.context.maybe_compress(self.messages, self.llm)
 
         return "(reached maximum tool-call rounds)"
+
+    # _budget_exceeded: 轮数之外的两道预算闸门——墙钟时长与累计估算费用
+    def _budget_exceeded(self) -> str | None:
+        """任一预算超支即返回可读原因；未超或不可判定则返回 None。"""
+        if self.max_time is not None:
+            elapsed = time.monotonic() - self._session_start
+            if elapsed >= self.max_time:
+                return f"(reached maximum time budget: {elapsed:.1f}s >= {self.max_time:g}s)"
+        if self.max_cost is not None:
+            cost = self.llm.estimated_cost
+            # 价格未知无法计费时不拦，否则接个新模型就跑不动了
+            if cost is not None and cost > self.max_cost:
+                return f"(reached maximum cost budget: ${cost:.4f} > ${self.max_cost:g})"
+        return None
 
     # _is_context_overflow: 识别上下文超限类错误（报文特征匹配）
     @staticmethod
@@ -245,9 +276,14 @@ class Agent:
             return f"Error: bad arguments for {tc.name}: {e}"
         # 工具炸了也只以文本回报，永不杀死循环（Never-Throw）
         try:
-            return tool.execute(**tc.arguments)
+            out = tool.execute(**tc.arguments)
         except Exception as e:  # noqa: BLE001
             return f"Error executing {tc.name}: {e}"
+        # 测试结果在出口补一行结构化注记：模型自己的管道会切掉失败清单，
+        # 补在结果末尾它就不必换个过滤条件再跑一遍
+        command = (tc.arguments or {}).get("command") or ""
+        note = pytest_note(command, out) if tc.name == "bash" else None
+        return f"{out}\n{note}" if note else out
 
     # _exec_tools_parallel: 用线程池并发执行多个工具调用，结果按调用序回填
     def _exec_tools_parallel(self, tool_calls, on_tool=None) -> list[str]:

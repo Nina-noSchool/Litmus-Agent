@@ -35,6 +35,7 @@ __all__ = [
     "parse_pytest_report",
     "parse_surefire_reports",
     "pytest_context_block",
+    "pytest_note",
     "spill_if_large",
     "window_failure_block",
 ]
@@ -87,12 +88,21 @@ def spill_if_large(
     tokens = estimate_tokens(content)
     if tokens <= threshold_tokens:
         return content, None
-    artifacts_dir.mkdir(parents=True, exist_ok=True)
-    path = artifacts_dir / (stem + ".log")
-    path.write_text(content, encoding="utf-8")
     digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
+    artifacts_dir.mkdir(parents=True, exist_ok=True)
+    # 内容寻址：固定 <stem>.log 会被同 stem 的后续落盘覆盖，指针里的 sha256
+    # 就和盘上内容对不上了。按摘要命名——同内容重复落盘幂等，异内容各占一份。
+    path = artifacts_dir / f"{stem}-{digest[:12]}.log"
+    path.write_text(content, encoding="utf-8")
+    total = len(content.splitlines())
     body = summary if summary is not None else content
-    kept = f"[output spilled: {tokens} tokens -> {path} sha256:{digest[:12]}]\n{_preview(body)}"
+    # 指针要能自己回答"中间那段怎么拿"：给出总行数与回读入口。否则模型只能
+    # 把原命令再跑一遍（多一轮工具调用），落盘省下的 token 又原样烧回去。
+    kept = (
+        f"[output spilled: {tokens} tokens, {total} lines -> {path} sha256:{digest[:12]}"
+        f" | middle omitted — read any range with read_file(offset, limit) on that path]\n"
+        f"{_preview(body)}"
+    )
     return kept, SpillRef(artifact=str(path), sha256=digest, tokens=tokens, truncated=True)
 
 
@@ -384,3 +394,66 @@ def pytest_context_block(
         assembled, artifacts_dir, stem, threshold_tokens=threshold_tokens, summary="\n".join(table)
     )
     return kept
+
+
+# ---- 工具结果后置注记（§3.5 的"模型可见摘要"落到工具出口） ----
+# 只追加一行，不改原始输出；非测试调用直接返回 None（零成本旁路）。
+#
+# 存在理由：模型爱用 `pytest -q | tail -n 5` 过滤输出，失败清单会被自己的
+# 管道切掉，它看不到就只能换个过滤条件重跑——实测一次任务里 29 轮有 6 轮
+# 是这么烧掉的。注记由 harness 补，不依赖模型看到多少行：计数始终在，清单
+# 被管道吃掉时明确告知，省掉"再跑一遍看看"的那一轮。
+
+_PYTEST_TALLY_RE = re.compile(
+    r"^\s*=*\s*\d+\s+(?:failed|passed|error|skipped|xfailed|xpassed|warning)"
+)
+# -q 短摘要行：`FAILED tests/x.py::t - AssertionError: ...`（nodeid 到空格止）
+_PYTEST_FAILED_LINE_RE = re.compile(r"^(?:FAILED|ERROR)\s+(\S+)")
+# 会切掉清单的管道工具：命中即说明"模型自己把行截了"
+_PIPE_FILTER_RE = re.compile(r"\|\s*(?:tail|head|grep|sed|awk|cut)\b")
+# 工具出口自己追加的退出码行（bash 工具只在非零时加）
+_EXIT_CODE_RE = re.compile(r"^\[exit code: (-?\d+)\]", re.MULTILINE)
+# 计数行里的失败/错误数，用来判断"非零退出"是不是测试造成的
+_TALLY_FAIL_RE = re.compile(r"\b(\d+)\s+(?:failed|error)")
+
+
+def pytest_note(command: str, output: str, limit: int = 8) -> str | None:
+    """一次 pytest 运行的一行结构化注记；不是测试输出则返回 None。
+
+    从输出里取末行计数与 FAILED/ERROR 清单，拼成模型可直接读的一行。
+    清单被管道切掉时补一句提示，避免它为了看清单再跑一遍同样的命令。
+    """
+    if "pytest" not in command:
+        return None
+
+    tally: str | None = None
+    failed: list[str] = []
+    for line in output.splitlines():
+        hit = _PYTEST_FAILED_LINE_RE.match(line)
+        if hit is not None:
+            if hit.group(1) not in failed:
+                failed.append(hit.group(1))
+        elif tally is None and _PYTEST_TALLY_RE.match(line):
+            tally = line.strip().strip("=").strip()
+    if tally is None and not failed:
+        return None
+
+    parts = [f"[harness] pytest: {tally}" if tally else "[harness] pytest"]
+    if failed:
+        shown = ", ".join(failed[:limit])
+        more = f" (+{len(failed) - limit} more)" if len(failed) > limit else ""
+        parts.append(f"failed: {shown}{more}")
+    elif tally and ("failed" in tally or "error" in tally) and _PIPE_FILTER_RE.search(command):
+        parts.append(
+            "failure list not captured (your pipe cut it); rerun without a pipe to see names"
+        )
+    # 非零退出但没有失败用例：模型会在"63 passed"和"exit code: 1"之间反复确认，
+    # 一行说清这不是测试失败，省掉换过滤条件复跑的那几轮
+    code = _EXIT_CODE_RE.search(output)
+    counted = _TALLY_FAIL_RE.search(tally or "")
+    if code and code.group(1) != "0" and not failed and not (counted and int(counted.group(1))):
+        parts.append(
+            f"exit={code.group(1)} with 0 failing tests (not a test failure: "
+            "warning-as-error, plugin, or a trailing command)"
+        )
+    return " | ".join(parts)
