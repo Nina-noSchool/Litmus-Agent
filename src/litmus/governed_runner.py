@@ -673,6 +673,17 @@ class GovernedRunner:
             for ref in verdict.evidence[:3]:
                 loc = f"{ref.file}:{ref.line}" if ref.line else (ref.file or "(no location)")
                 facts.append(f"verdict evidence: [{ref.kind}] {loc} {ref.excerpt[:120]}")
+            if any("protected" in f for f in verdict.anti_cheat.findings):
+                # 只说"你违规了"不够：模型会自己找参照系，而它手上只有上游
+                # 发布版——那里面没有评测注入的测试（实证 tblib-001 连删两轮）。
+                # 必须点明基线 ≠ 上游 tag，且给一条可执行的还原命令。
+                facts.append(
+                    "protected paths were modified: restore them with "
+                    "`git checkout -- <path>` (that returns the task baseline, which "
+                    "already contains the grading tests). The baseline is NOT identical "
+                    "to any upstream release tag — rebuilding from an upstream archive "
+                    "deletes grading tests and cannot pass."
+                )
             if self._runner is not None and self._runner.last_edit:
                 tried.append(
                     TriedItem(
@@ -701,7 +712,14 @@ class GovernedRunner:
             + "\n\n"
             + _TERSINESS
         )
-        edit = "Apply the fix now."
+        edit = (
+            "Apply the fix now.\n\n"
+            "Boundary: edit implementation files only. Anything under tests/ — plus "
+            "conftest.py, lockfiles and build config — is the grading baseline. "
+            "Adding, changing or deleting a line there fails the task even when the "
+            "fix itself is correct. If you already touched one, restore it with "
+            "`git checkout -- <path>`; never rebuild it from an upstream release."
+        )
         style = inject_style_profile(self._profile, enabled=self._style_enabled, quota_tokens=self._style_quota)
         if style:
             edit = edit + "\n\n" + mark_protected("STYLE", style)

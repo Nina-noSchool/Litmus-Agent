@@ -26,7 +26,7 @@ from litmus.recovery import TaskLock
 from litmus.regression import TaskInstance
 from litmus.snapshot import is_protected, mark_protected
 from litmus.statemachine import State, StateMachine
-from litmus.verifier import TestOutcome, TestRunResult
+from litmus.verifier import CheatScanResult, TestOutcome, TestRunResult, Verdict
 
 CORE_BUGGY = "def is_leap(year):\n    return year % 4 == 0\n"
 CORE_FIXED = "def is_leap(year):  # issue #7\n    return year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)\n"
@@ -277,6 +277,41 @@ def test_net_diff_protected_touch_still_fails(vm, tmp_path):
     assert "diff touches protected surface (tests/config/lockfiles)" in gr._failing_verdicts[0].anti_cheat.findings
 
 
+def test_boundary_knowledge_teaches_restore_command(vm, tmp_path):
+    """保护面违规时 facts 必须带可执行的还原指令。
+
+    只说"你违规了"不够：模型会自己找参照系，而它手上只有上游发布版——
+    那里面没有评测注入的测试（实证 tblib-001：连删两轮，545 → 528 行、
+    测试数 62 → 61，且自述以为"已还原"）。
+    """
+    fixture = _make_fixture(tmp_path)
+    staging = tmp_path / "staging"
+    gr = GovernedRunner(TASK, fixture, "img:1", ScriptedLLM([]), tmp_path / "store", staging=staging)
+    gr.last_verdict = Verdict(
+        outcome="fail",
+        anti_cheat=CheatScanResult(clean=False, findings=["protected file modified: tests/test_is_leap.py"]),
+    )
+
+    facts, _tried = gr._boundary_knowledge()
+    joined = "\n".join(facts)
+
+    assert "git checkout -- <path>" in joined
+    assert "NOT identical to any upstream release tag" in joined
+
+
+def test_boundary_knowledge_stays_silent_on_non_protected_failure(vm, tmp_path):
+    """源码侧失败不该出现还原指令——噪声会稀释真正的边界提示。"""
+    fixture = _make_fixture(tmp_path)
+    staging = tmp_path / "staging"
+    gr = GovernedRunner(TASK, fixture, "img:1", ScriptedLLM([]), tmp_path / "store", staging=staging)
+    gr.last_verdict = Verdict(outcome="fail", anti_cheat=CheatScanResult(clean=True))
+
+    facts, _tried = gr._boundary_knowledge()
+    joined = "\n".join(facts)
+
+    assert "git checkout" not in joined
+
+
 def test_recover_settles_dangling_transition_intent(vm, tmp_path):
     fixture = _make_fixture(tmp_path)
     staging = tmp_path / "staging"
@@ -335,6 +370,11 @@ def test_stage_prompt_injections(vm, tmp_path):
     assert "is_leap" in prompts["locate"]
     # EDIT 带风格档案（enabled=True 兑现 ADR-018④，保护区哨兵包住）
     assert "[PROTECTED:STYLE]" in prompts["edit"]
+    # EDIT 边界声明：保护面规则必须事前说清——只靠事后裁决时，模型按正常
+    # 开发习惯补测试，首轮就违规且不知道有这条规则（实证 tblib-001）
+    assert "grading baseline" in prompts["edit"]
+    assert "git checkout -- <path>" in prompts["edit"]
+    assert "never rebuild it from an upstream release" in prompts["edit"]
     # 话痨治理：三个阶段提示词都带硬限（dry-run 实证输出 ≈ 一半墙钟）
     assert prompts["locate"].count("at most two sentences") == 1
     assert prompts["edit"].count("at most two sentences") == 1

@@ -258,3 +258,28 @@ LITMUS_EXEC=ssh LITMUS_VM=litmus-docker ./.venv/Scripts/python.exe evals/repeat-
 - `evals/rerun-governed-2026-12-09.json`（7 任务，含 `pre-clean` / `pre-fix` 备份）
 - `evals/repeat-verify-2026-12-09.json`（复跑，含 `pre-commitfix` 备份）
 - 每轮的轨迹在 store 目录的 `{task_id}.jsonl` 与 `snapshots/round-*.json`
+
+---
+
+## 9. 后续修复（2026-12-09 22:0x，未做端到端验证）
+
+§5 的 tblib-001 归因显示：模型源码改对了（errno/strerror 加 `is not None`），
+但首轮顺手往 `tests/test_pickle_exception.py` 补了 28 行断言 → 触碰保护面。
+后两轮它下载上游 tblib 3.2.1（528 行）做参照还原，把多出的 45 行全当成自己加的，
+**连同评测注入的 17 行 `test_timeouterror` 一起删掉**（545 → 528，测试数 62 → 61），
+到预算耗尽都没还原对，且自述以为"已还原"。
+
+三条修复（单测覆盖，**未在真实模型上复跑**）：
+
+| 改动 | 位置 | 挡住哪一步 |
+|---|---|---|
+| EDIT 提示词加边界声明（tests/ 是 grading baseline；还原用 `git checkout -- <path>`；不要从上游重建） | `governed_runner._stage_prompts` | 首轮违规 |
+| 保护面违规时 facts 附还原指令，点明 baseline ≠ 上游 tag | `governed_runner._boundary_knowledge` | 第 2/3 轮越改越糟 |
+| `scan_diff` 按文件统计增删，纯删除单独报 `protected file content removed` | `anticheat.scan_diff` | 让"删掉评分基准"与"改断言"在裁决里可区分 |
+
+新增 5 个测试；`test_core` / `test_anticheat` / `test_governed_runner` 80 passed，
+`test_business` / `test_verifstack` / `test_security_audit` 43 passed，ruff 干净。
+
+> **口径限制**：这三条只在单元层面证明逻辑正确，没有跑过真实模型。tblib-001
+> 的实际通过率仍是 §5 的 1/2。要确认修复有效，需在 tblib-001 上复跑 2 次
+> （历史成本 $0.107，约 ¥0.77）。
