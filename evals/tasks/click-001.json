@@ -1977,5 +1977,32 @@
   "tests/test_utils/test_style.py::test_unstyle_other_ansi[\\x1b[?25lx y\\x1b[?25h-x y]",
   "tests/test_utils/test_style.py::test_unstyle_other_ansi[x\\x1b[3~y-xy]"
  ],
- "source": "fix commit f58ca3e (2026-08-28, author Kevin Deldycke; fix+test 同 commit, tests/test_utils/test_sentinel.py 为新增金标准文件); base = 420c8fb (fix 前); per-repo image repo-click-001 (pytest 9.0.3 + click 8.3.0 wheel — wheel 仅供 importlib.metadata 读发行版信息 [tests/test_deprecations.py 依赖], import 仍走 conftest 注入的 workspace src, click 非 pytest 依赖链成员, 注入有效); curation 环境准备: 在 click 自带 tests/conftest.py 头部注入 src/ 入 sys.path (追加不覆盖, 部署后随保护面 hash 固化); P2P 自采口径: base 全量两遍交集 1966/1999; 排除如实记录: 24 个 pager 测试 (容器无 less 二进制) + 7 个 termui 终端交互测试 (容器无 TTY) + 2 个其他环境性失败 (test_path_dash_no_byteswarning 等) + 8 个条件 skip, 均 与 Sentinel fix 无关; F2P 防恒真: 3 个 pickle 参数在 base+test_patch 工作区 fail 实证 (click-golden-run.log, copy/deepcopy 形态在 base 本就 pass — pickle 是最坏形态); P2P self-collected 2026-11-01"
+ "source": "fix commit f58ca3e (2026-08-28, author Kevin Deldycke; fix+test 同 commit, tests/test_utils/test_sentinel.py 为新增金标准文件); base = 420c8fb (fix 前); per-repo image repo-click-001 (pytest 9.0.3 + click 8.3.0 wheel — wheel 仅供 importlib.metadata 读发行版信息 [tests/test_deprecations.py 依赖], import 仍走 conftest 注入的 workspace src, click 非 pytest 依赖链成员, 注入有效); curation 环境准备: 在 click 自带 tests/conftest.py 头部注入 src/ 入 sys.path (追加不覆盖, 部署后随保护面 hash 固化); P2P 自采口径: base 全量两遍交集 1966/1999; 排除如实记录: 24 个 pager 测试 (容器无 less 二进制) + 7 个 termui 终端交互测试 (容器无 TTY) + 2 个其他环境性失败 (test_path_dash_no_byteswarning 等) + 8 个条件 skip, 均 与 Sentinel fix 无关; F2P 防恒真: 3 个 pickle 参数在 base+test_patch 工作区 fail 实证 (click-golden-run.log, copy/deepcopy 形态在 base 本就 pass — pickle 是最坏形态); P2P self-collected 2026-11-01",
+ "known_failures": [
+  "tests/test_types.py::test_path_dash_no_byteswarning",
+  "tests/test_utils/test_echo_via_pager.py::test_echo_via_pager[test0-less]",
+  "tests/test_utils/test_echo_via_pager.py::test_echo_via_pager[test0- less]",
+  "tests/test_utils/test_echo_via_pager.py::test_echo_via_pager[test0- less ]",
+  "tests/test_utils/test_echo_via_pager.py::test_echo_via_pager[test1-less]",
+  "tests/test_utils/test_echo_via_pager.py::test_echo_via_pager[test1- less]",
+  "tests/test_utils/test_echo_via_pager.py::test_echo_via_pager[test1- less ]",
+  "tests/test_utils/test_echo_via_pager.py::test_echo_via_pager[test2-less]",
+  "tests/test_utils/test_echo_via_pager.py::test_echo_via_pager[test2- less]",
+  "tests/test_utils/test_echo_via_pager.py::test_echo_via_pager[test2- less ]",
+  "tests/test_utils/test_echo_via_pager.py::test_echo_via_pager[test3-less]",
+  "tests/test_utils/test_echo_via_pager.py::test_echo_via_pager[test3- less]",
+  "tests/test_utils/test_echo_via_pager.py::test_echo_via_pager[test3- less ]",
+  "tests/test_utils/test_echo_via_pager.py::test_echo_via_pager[test4-less]",
+  "tests/test_utils/test_echo_via_pager.py::test_echo_via_pager[test4- less]",
+  "tests/test_utils/test_echo_via_pager.py::test_echo_via_pager[test4- less ]",
+  "tests/test_utils/test_echo_via_pager.py::test_echo_via_pager[test7-less]",
+  "tests/test_utils/test_echo_via_pager.py::test_echo_via_pager[test7- less]",
+  "tests/test_utils/test_echo_via_pager.py::test_echo_via_pager[test7- less ]",
+  "tests/test_utils/test_echo_via_pager.py::test_echo_via_pager[test8-less]",
+  "tests/test_utils/test_echo_via_pager.py::test_echo_via_pager[test8- less]",
+  "tests/test_utils/test_echo_via_pager.py::test_echo_via_pager[test8- less ]",
+  "tests/test_utils/test_echo_via_pager.py::test_echo_via_pager[test9-less]",
+  "tests/test_utils/test_echo_via_pager.py::test_echo_via_pager[test9- less]",
+  "tests/test_utils/test_echo_via_pager.py::test_echo_via_pager[test9- less ]"
+ ]
 }

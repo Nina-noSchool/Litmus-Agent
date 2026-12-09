@@ -69,5 +69,8 @@
   "tests/test_tblib.py::test_large_line_number",
   "tests/test_tblib.py::test_parse_traceback"
  ],
- "source": "PR #85 merged 2025-11-12 (release 3.2.2); base = b197023 (3.2.1, pre-fix); golden test = maintainer commit 530f874; per-repo image repo-tblib-001 (pytest 8.3.4 + pytest-benchmark 4.0.0); curation-time tests/conftest.py inserts src/ into sys.path (src layout) — deployed as part of protection surface; tests/test_tblib.py::test_pytest_integration fails at base in both runs (environmental: subprocess pytest integration under -I isolation) — excluded from P2P by intersection, unrelated to the fix; P2P self-collected 2026-11-01, two full-suite runs intersected"
+ "source": "PR #85 merged 2025-11-12 (release 3.2.2); base = b197023 (3.2.1, pre-fix); golden test = maintainer commit 530f874; per-repo image repo-tblib-001 (pytest 8.3.4 + pytest-benchmark 4.0.0); curation-time tests/conftest.py inserts src/ into sys.path (src layout) — deployed as part of protection surface; tests/test_tblib.py::test_pytest_integration fails at base in both runs (environmental: subprocess pytest integration under -I isolation) — excluded from P2P by intersection, unrelated to the fix; P2P self-collected 2026-11-01, two full-suite runs intersected",
+ "known_failures": [
+  "tests/test_tblib.py::test_pytest_integration"
+ ]
 }

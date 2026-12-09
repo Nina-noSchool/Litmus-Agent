@@ -1,0 +1,119 @@
+{
+ "click-001": {
+  "exit": 1,
+  "tests": 2008,
+  "fail": 28,
+  "f2p_fail": [
+   "tests/test_utils/test_sentinel.py::test_sentinel_duplication_preserves_identity[pickle-Sentinel.UNSET]",
+   "tests/test_utils/test_sentinel.py::test_sentinel_duplication_preserves_identity[pickle-Sentinel.FLAG_NEEDS_VALUE]",
+   "tests/test_utils/test_sentinel.py::test_parameter_duplication[pickle]"
+  ],
+  "p2p_fail": [],
+  "untracked": [
+   "tests/test_types.py::test_path_dash_no_byteswarning",
+   "tests/test_utils/test_echo_via_pager.py::test_echo_via_pager[test0-less]",
+   "tests/test_utils/test_echo_via_pager.py::test_echo_via_pager[test0- less]",
+   "tests/test_utils/test_echo_via_pager.py::test_echo_via_pager[test0- less ]",
+   "tests/test_utils/test_echo_via_pager.py::test_echo_via_pager[test1-less]",
+   "tests/test_utils/test_echo_via_pager.py::test_echo_via_pager[test1- less]",
+   "tests/test_utils/test_echo_via_pager.py::test_echo_via_pager[test1- less ]",
+   "tests/test_utils/test_echo_via_pager.py::test_echo_via_pager[test2-less]",
+   "tests/test_utils/test_echo_via_pager.py::test_echo_via_pager[test2- less]",
+   "tests/test_utils/test_echo_via_pager.py::test_echo_via_pager[test2- less ]",
+   "tests/test_utils/test_echo_via_pager.py::test_echo_via_pager[test3-less]",
+   "tests/test_utils/test_echo_via_pager.py::test_echo_via_pager[test3- less]",
+   "tests/test_utils/test_echo_via_pager.py::test_echo_via_pager[test3- less ]",
+   "tests/test_utils/test_echo_via_pager.py::test_echo_via_pager[test4-less]",
+   "tests/test_utils/test_echo_via_pager.py::test_echo_via_pager[test4- less]",
+   "tests/test_utils/test_echo_via_pager.py::test_echo_via_pager[test4- less ]",
+   "tests/test_utils/test_echo_via_pager.py::test_echo_via_pager[test7-less]",
+   "tests/test_utils/test_echo_via_pager.py::test_echo_via_pager[test7- less]",
+   "tests/test_utils/test_echo_via_pager.py::test_echo_via_pager[test7- less ]",
+   "tests/test_utils/test_echo_via_pager.py::test_echo_via_pager[test8-less]",
+   "tests/test_utils/test_echo_via_pager.py::test_echo_via_pager[test8- less]",
+   "tests/test_utils/test_echo_via_pager.py::test_echo_via_pager[test8- less ]",
+   "tests/test_utils/test_echo_via_pager.py::test_echo_via_pager[test9-less]",
+   "tests/test_utils/test_echo_via_pager.py::test_echo_via_pager[test9- less]",
+   "tests/test_utils/test_echo_via_pager.py::test_echo_via_pager[test9- less ]"
+  ],
+  "harness": ""
+ },
+ "tblib-001": {
+  "exit": 1,
+  "tests": 62,
+  "fail": 2,
+  "f2p_fail": [
+   "tests/test_pickle_exception.py::test_timeouterror"
+  ],
+  "p2p_fail": [],
+  "untracked": [
+   "tests/test_tblib.py::test_pytest_integration"
+  ],
+  "harness": ""
+ },
+ "validators-001": {
+  "exit": 1,
+  "tests": 899,
+  "fail": 3,
+  "f2p_fail": [
+   "tests/test_finance.py::test_returns_failed_validation_on_invalid_isin[US0378331006]",
+   "tests/test_finance.py::test_returns_failed_validation_on_invalid_isin[US0004026251]",
+   "tests/test_finance.py::test_returns_failed_validation_on_invalid_isin[GB0002634947]"
+  ],
+  "p2p_fail": [],
+  "untracked": [],
+  "harness": ""
+ },
+ "validators-002": {
+  "exit": 1,
+  "tests": 961,
+  "fail": 3,
+  "f2p_fail": [
+   "tests/test_cron.py::test_returns_true_on_valid_cron[0 12 * * 7]",
+   "tests/test_cron.py::test_returns_true_on_valid_cron[0 0 * * 0-7]",
+   "tests/test_cron.py::test_returns_true_on_valid_cron[0 0 * * 0,7]"
+  ],
+  "p2p_fail": [],
+  "untracked": [],
+  "harness": ""
+ },
+ "validators-003": {
+  "exit": 1,
+  "tests": 1043,
+  "fail": 1,
+  "f2p_fail": [
+   "tests/test_slug.py::test_returns_failed_validation_on_invalid_slug[hello-world\\n]"
+  ],
+  "p2p_fail": [],
+  "untracked": [],
+  "harness": ""
+ },
+ "dateutil-001": {
+  "exit": 1,
+  "tests": 5246,
+  "fail": 6,
+  "f2p_fail": [
+   "tests/test_relativedelta.py::test_yearday_is_ordinal_day[2000]",
+   "tests/test_relativedelta.py::test_yearday_is_ordinal_day[2024]"
+  ],
+  "p2p_fail": [],
+  "untracked": [
+   "tests/test_imports.py::test_version_matches_distribution_metadata",
+   "tests/test_tz.py::test_gettz_link[tzpath-Europe/Monaco-Europe/Paris]",
+   "tests/test_tzfile.py::test_gettz_local_abbreviation_without_time_zone_data",
+   "tests/test_tzpath_data.py::test_dst_matches_tzdata_zi[tzpath]"
+  ],
+  "harness": ""
+ },
+ "minidate-001": {
+  "exit": 1,
+  "tests": 5,
+  "fail": 1,
+  "f2p_fail": [
+   "tests/test_is_leap.py::test_century_years"
+  ],
+  "p2p_fail": [],
+  "untracked": [],
+  "harness": ""
+ }
+}

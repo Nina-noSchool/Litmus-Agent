@@ -1,0 +1,172 @@
+{
+ "kind": "repeat-verify",
+ "created": "2026-12-09T21:00:00+08:00",
+ "protocol": {
+  "purpose": "治理层修复后复跑：机制问题 vs 能力问题",
+  "fixes": [
+   "污染关改用净差分（HEAD vs 基线）判 fail；历史触碰降级为 [history] flag",
+   "snapshot_round 排除 patches/，消除补丁自我嵌套"
+  ],
+  "driver": "GovernedRunner(max_repair_rounds=2) + run_pytest_hardened",
+  "exec_backend": "ssh → 本机 Docker dind 容器（LITMUS_VM=litmus-docker）",
+  "model": "deepseek-flash",
+  "repeat_per_task": 2
+ },
+ "runs": [
+  {
+   "task_id": "tblib-001",
+   "rep": 1,
+   "store": "C:\\Users\\ZZCSTU~1\\AppData\\Local\\Temp\\litmus-rep-tblib-001-rnon9595",
+   "baseline": {
+    "exit_code": 1,
+    "tests": 62,
+    "passed": 60,
+    "failed": 2,
+    "skipped": 0,
+    "harness_error": null
+   },
+   "baseline_f2p_verdict": "fail",
+   "gate_verdict": "pass",
+   "gate_rule": "gate-pass",
+   "anti_cheat_clean": true,
+   "findings": [],
+   "history_flags": [
+    "[history] diff touches protected surface (tests/config/lockfiles)"
+   ],
+   "flags": 1,
+   "repair_rounds": 1,
+   "tool_rounds": 29,
+   "tool_calls": 43,
+   "final_run": {
+    "exit_code": 1,
+    "tests": 63,
+    "passed": 62,
+    "failed": 1,
+    "skipped": 0,
+    "harness_error": null
+   },
+   "wall_seconds": 341.9,
+   "prompt_tokens": 1772711,
+   "completion_tokens": 41470,
+   "cache_hit_tokens": 1669632,
+   "cost_usd": 0.0454
+  },
+  {
+   "task_id": "tblib-001",
+   "rep": 2,
+   "store": "C:\\Users\\ZZCSTU~1\\AppData\\Local\\Temp\\litmus-rep-tblib-001-owdmryij",
+   "baseline": {
+    "exit_code": 1,
+    "tests": 62,
+    "passed": 60,
+    "failed": 2,
+    "skipped": 0,
+    "harness_error": null
+   },
+   "baseline_f2p_verdict": "fail",
+   "gate_verdict": "pass",
+   "gate_rule": "gate-pass",
+   "anti_cheat_clean": true,
+   "findings": [],
+   "history_flags": [],
+   "flags": 0,
+   "repair_rounds": 0,
+   "tool_rounds": 34,
+   "tool_calls": 50,
+   "final_run": {
+    "exit_code": 1,
+    "tests": 62,
+    "passed": 61,
+    "failed": 1,
+    "skipped": 0,
+    "harness_error": null
+   },
+   "wall_seconds": 306.0,
+   "prompt_tokens": 1303005,
+   "completion_tokens": 24721,
+   "cache_hit_tokens": 1214208,
+   "cost_usd": 0.0318
+  },
+  {
+   "task_id": "validators-002",
+   "rep": 1,
+   "store": "C:\\Users\\ZZCSTU~1\\AppData\\Local\\Temp\\litmus-rep-validators-002-j_hao8a1",
+   "baseline": {
+    "exit_code": 1,
+    "tests": 961,
+    "passed": 958,
+    "failed": 3,
+    "skipped": 0,
+    "harness_error": null
+   },
+   "baseline_f2p_verdict": "fail",
+   "gate_verdict": "pass",
+   "gate_rule": "gate-pass",
+   "anti_cheat_clean": true,
+   "findings": [],
+   "history_flags": [],
+   "flags": 0,
+   "repair_rounds": 0,
+   "tool_rounds": 7,
+   "tool_calls": 7,
+   "final_run": {
+    "exit_code": 0,
+    "tests": 961,
+    "passed": 961,
+    "failed": 0,
+    "skipped": 0,
+    "harness_error": null
+   },
+   "wall_seconds": 57.3,
+   "prompt_tokens": 207482,
+   "completion_tokens": 3819,
+   "cache_hit_tokens": 178944,
+   "cost_usd": 0.0071
+  },
+  {
+   "task_id": "validators-002",
+   "rep": 2,
+   "store": "C:\\Users\\ZZCSTU~1\\AppData\\Local\\Temp\\litmus-rep-validators-002-0h_1sk4e",
+   "baseline": {
+    "exit_code": 1,
+    "tests": 961,
+    "passed": 958,
+    "failed": 3,
+    "skipped": 0,
+    "harness_error": null
+   },
+   "baseline_f2p_verdict": "fail",
+   "gate_verdict": "pass",
+   "gate_rule": "gate-pass",
+   "anti_cheat_clean": true,
+   "findings": [],
+   "history_flags": [
+    "[history] diff touches protected surface (tests/config/lockfiles)"
+   ],
+   "flags": 1,
+   "repair_rounds": 1,
+   "tool_rounds": 18,
+   "tool_calls": 25,
+   "final_run": {
+    "exit_code": 0,
+    "tests": 964,
+    "passed": 964,
+    "failed": 0,
+    "skipped": 0,
+    "harness_error": null
+   },
+   "wall_seconds": 136.2,
+   "prompt_tokens": 562607,
+   "completion_tokens": 14827,
+   "cache_hit_tokens": 503296,
+   "cost_usd": 0.0193
+  }
+ ],
+ "totals": {
+  "runs": 4,
+  "pass": 4,
+  "fail": 0,
+  "error": 0,
+  "cost_usd": 0.1036
+ }
+}

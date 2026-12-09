@@ -5062,5 +5062,11 @@
   "tests/test_zoneinfo.py::test_zoneinfofile_legacy_stream[True]",
   "tests/test_zoneinfo.py::test_zoneinfofile_no_tzdata"
  ],
- "source": "fix commit d23ff76 (2026-11-01, author Nor.na, co-author Paul Ganssle, released in 4.0.0); base = 5391455 (fix 前); golden test = 同 commit 的 tests/test_relativedelta.py 改动 (blob hash 与 maintainer 版本一致 e8143bc0); per-repo image repo-dateutil-001 (pytest 9.0.3 + tzdata 2025.2 + freezegun 1.5.5 + pytest-cov 7.0.0 [no_cover mark 被 dateutil 自带 conftest 引用, 缺失则 filterwarnings=error 升级成 INTERNALERROR] + hypothesis 6.170.14 [tests/property] + attrs 26.1.0 [test_tzfile]); curation 环境准备: 在 dateutil 自带 tests/conftest.py 头部注入 src/ 入 sys.path (追加不覆盖, 部署后随保护面 hash 固化); P2P 自采口径: base 全量两遍交集 5052/5242; 排除如实记录: 186 个条件 skip (tz 数据源参数化, tzpath 源在容器形态下跳过) + 4 个两遍一致环境性失败 (test_version_matches_distribution_metadata [workspace src 无 dist 元数据] / test_gettz_link[tzpath-Europe/Monaco-Europe/Paris] / test_gettz_local_abbreviation_without_time_zone_data / test_dst_matches_tzdata_zi[tzpath] [容器 tz 数据布局], 均与本 fix 无关); F2P 防恒真: 闰年参数 [2000]/[2024] 在 base+test_patch 工作区 fail 实证 (dateutil-golden-run.log); P2P self-collected 2026-11-01"
+ "source": "fix commit d23ff76 (2026-11-01, author Nor.na, co-author Paul Ganssle, released in 4.0.0); base = 5391455 (fix 前); golden test = 同 commit 的 tests/test_relativedelta.py 改动 (blob hash 与 maintainer 版本一致 e8143bc0); per-repo image repo-dateutil-001 (pytest 9.0.3 + tzdata 2025.2 + freezegun 1.5.5 + pytest-cov 7.0.0 [no_cover mark 被 dateutil 自带 conftest 引用, 缺失则 filterwarnings=error 升级成 INTERNALERROR] + hypothesis 6.170.14 [tests/property] + attrs 26.1.0 [test_tzfile]); curation 环境准备: 在 dateutil 自带 tests/conftest.py 头部注入 src/ 入 sys.path (追加不覆盖, 部署后随保护面 hash 固化); P2P 自采口径: base 全量两遍交集 5052/5242; 排除如实记录: 186 个条件 skip (tz 数据源参数化, tzpath 源在容器形态下跳过) + 4 个两遍一致环境性失败 (test_version_matches_distribution_metadata [workspace src 无 dist 元数据] / test_gettz_link[tzpath-Europe/Monaco-Europe/Paris] / test_gettz_local_abbreviation_without_time_zone_data / test_dst_matches_tzdata_zi[tzpath] [容器 tz 数据布局], 均与本 fix 无关); F2P 防恒真: 闰年参数 [2000]/[2024] 在 base+test_patch 工作区 fail 实证 (dateutil-golden-run.log); P2P self-collected 2026-11-01",
+ "known_failures": [
+  "tests/test_imports.py::test_version_matches_distribution_metadata",
+  "tests/test_tz.py::test_gettz_link[tzpath-Europe/Monaco-Europe/Paris]",
+  "tests/test_tzfile.py::test_gettz_local_abbreviation_without_time_zone_data",
+  "tests/test_tzpath_data.py::test_dst_matches_tzdata_zi[tzpath]"
+ ]
 }
