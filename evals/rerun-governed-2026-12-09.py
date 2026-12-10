@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import litmus
@@ -32,7 +33,7 @@ OUT = HERE / "rerun-governed-2026-12-09.json"
 
 MODEL_LOCK = "deepseek-flash"
 MAX_REPAIR_ROUNDS = 2
-MAX_TOTAL_COST = 1.0  # 兜底闸门：本批复跑预算上限（美元）
+MAX_TOTAL_COST = 0.45  # 兜底闸门：本批复跑预算上限（美元）——设在余额（≈$0.50）之下，宁可干净停也不烧穿
 
 def harness_version() -> dict[str, str]:
     """账本里的 harness 身份：Trial by Trace 的教训——(model, harness) 才是评测原子单位。
@@ -178,7 +179,7 @@ def main() -> int:
             json.dumps(
                 {
                     "kind": "governed-rerun",
-                    "created": "2026-12-09T00:00:00+08:00",
+                    "created": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
                     "protocol": {
                         "harness": harness_version(),
                         "driver": "GovernedRunner(max_repair_rounds=2) + run_pytest_hardened",
