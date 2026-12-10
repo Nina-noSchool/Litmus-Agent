@@ -5,8 +5,12 @@ kill -9 ≡ 事件流截断/残缺（T1.1 已证撕裂尾行可丢弃）——�
 逐窗口断言对账器处置正确、无一静默通过。
 """
 
+import json
+import os
+import time
+
 from litmus.events import Event, StateStore
-from litmus.recovery import Reconciler, TaskLock, TwoPhaseTransition
+from litmus.recovery import Reconciler, TaskLock, TwoPhaseTransition, _pid_alive
 from litmus.statemachine import State, StateMachine
 
 _ALL_STATES = [State.LOCATE, State.EDIT, State.TEST, State.VERIFY, State.REPAIR, State.ROLLBACK]
@@ -109,6 +113,57 @@ def test_task_lock_excludes_second_holder_and_recovers_stale(tmp_path):
     assert TaskLock(tmp_path / ".lock2").acquire() is False  # 活锁排除第二持有者
     live.release()
     assert TaskLock(tmp_path / ".lock2").acquire() is True
+
+
+def test_lock_reclaimed_when_holder_pid_dead(tmp_path, monkeypatch):
+    """持有者进程已死 → 立即回收：kill 后无需等僵尸超时就能续跑。
+
+    锁文件超期还远（stale_seconds=6h，ts 是刚刚），死活只由 pid 探活决定。
+    """
+    lock = TaskLock(tmp_path / ".lock", stale_seconds=6 * 3600)
+    assert lock.acquire() is True
+    monkeypatch.setattr("litmus.recovery._pid_alive", lambda pid: False)  # 模拟持有者被 kill
+
+    second = TaskLock(tmp_path / ".lock", stale_seconds=6 * 3600)
+    assert second.acquire() is True
+
+
+def test_lock_held_while_holder_alive(tmp_path, monkeypatch):
+    """持有者活着且未超时 → 拒绝；探活返回 True 时不走死锁回收路径。"""
+    lock = TaskLock(tmp_path / ".lock", stale_seconds=6 * 3600)
+    assert lock.acquire() is True
+    monkeypatch.setattr("litmus.recovery._pid_alive", lambda pid: True)  # 与真实行为同向
+
+    assert TaskLock(tmp_path / ".lock", stale_seconds=6 * 3600).acquire() is False
+
+
+def test_lock_recovers_stale_even_if_pid_reused(tmp_path, monkeypatch):
+    """pid 被复用（探活 True）但锁已超时 → 兜底回收仍然生效。"""
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    (tmp_path / ".lock").write_text(
+        json.dumps({"pid": 4194304, "ts": time.time() - 7 * 3600}), encoding="utf-8"
+    )
+    monkeypatch.setattr("litmus.recovery._pid_alive", lambda pid: True)  # 复用了 pid 的无关进程
+
+    assert TaskLock(tmp_path / ".lock", stale_seconds=6 * 3600).acquire() is True
+
+
+def test_lock_without_pid_field_is_reclaimed(tmp_path):
+    """旧格式/残渣锁（无 pid 字段）→ 视为无主残渣，直接回收。"""
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    (tmp_path / ".lock").write_text(json.dumps({"ts": time.time()}), encoding="utf-8")
+    assert TaskLock(tmp_path / ".lock", stale_seconds=6 * 3600).acquire() is True
+
+
+def test_pid_alive_probe_itself():
+    """探活函数的平台分支自证：自己活着，远超上限的 pid 不存在。
+
+    Windows 的 os.kill(pid, 0) 会真杀进程——探活必须走 OpenProcess，
+    这条测试在两个平台上都真跑各自分支（不 mock）。
+    """
+    assert _pid_alive(os.getpid()) is True
+    assert _pid_alive(2**27) is False  # 远超 POSIX pid_max 与 Windows pid 空间
+    assert _pid_alive(0) is False and _pid_alive(-3) is False
 
 
 def test_two_phase_abort_leaves_audit_trail(tmp_path):

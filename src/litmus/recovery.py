@@ -10,7 +10,7 @@
    **world_drift**（文件对但账说已提交/账说提交但文件不对）= 重跑验证 + 报告标注；
 3. **动作幂等表**（§3.9 逐行）：patch 半幂等（world 校验定夺）；
    shell 非幂等（回滚不重放）；LLM 永不重放（从该状态重新决策）；
-4. **任务锁**（§7.4-16）：PID + 启动时间；僵尸锁超时回收。
+4. **任务锁**（§7.4-16）：PID + 启动时间；持有者死亡立即回收，超时兜底防 pid 复用。
 
 崩溃语义：kill -9 等价于"事件流截断在任意字节"——T1.1 的撕裂尾行丢弃
 保证流本身可读；本模块保证**流读出来的账与世界对得上**。
@@ -18,6 +18,7 @@
 
 import json
 import os
+import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -36,17 +37,60 @@ IDEMPOTENCY = {
     "transition": "half_idempotent",
 }
 
-_LOCK_STALE_SECONDS = 6 * 3600  # 僵尸锁回收：超过 6 小时视为死锁残留
+_LOCK_STALE_SECONDS = 6 * 3600  # 僵尸锁兜底：pid 被复用等无法判死的场景仍按超时回收
+
+
+def _pid_alive(pid: int) -> bool:
+    """探持有者进程是否存活。
+
+    POSIX 用 os.kill(pid, 0)：0 号信号什么都不发，只做存在性检查——
+    ProcessLookupError = 已死，PermissionError = 活着但无权发信号。
+    Windows 的 os.kill 语义完全不同（sig 直接传给 TerminateProcess，
+    os.kill(pid, 0) 会真的把进程杀掉），必须走 OpenProcess 探活。
+    """
+    if pid <= 0:
+        return False
+    if sys.platform == "win32":
+        import ctypes
+
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        k32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        handle = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not handle:
+            return False  # 打不开 = 进程不存在（锁场景同用户进程，无权限分支可忽略）
+        try:
+            exit_code = ctypes.c_ulong()
+            if k32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                return exit_code.value == STILL_ACTIVE
+            return True  # 查询失败：保守当活，交给超时兜底
+        finally:
+            k32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
 
 
 class TaskLock:
-    """任务锁（§7.4-16）：同一任务同时只有一个进程持有。"""
+    """任务锁（§7.4-16）：同一任务同时只有一个进程持有。
+
+    回收判据两层：
+    1. **持有者死亡立即回收**——锁里记了 pid，抢不到时先探活；
+      进程被 kill -9 后 finally 不会执行，锁文件会残留，若只按时间判
+      僵尸，重启续跑会被自己的旧锁挡住 6 小时；
+    2. **超时兜底不变**——持有者活着但超过 stale_seconds 仍回收，
+      防 pid 被复用时误判成活锁。
+    """
 
     def __init__(self, lock_path: Path, stale_seconds: int = _LOCK_STALE_SECONDS):
         self._path = Path(lock_path)
         self._stale = stale_seconds
 
-    # acquire: 原子创建锁文件；僵尸锁（超时）回收后重试一次
+    # acquire: 原子创建锁文件；持有者已死或僵尸锁（超时）回收后重试一次
     def acquire(self) -> bool:
         self._path.parent.mkdir(parents=True, exist_ok=True)
         try:
@@ -55,17 +99,26 @@ class TaskLock:
             os.close(fd)
             return True
         except FileExistsError:
-            if self._is_stale():
+            if self._reclaimable():
                 self._path.unlink(missing_ok=True)
                 return self.acquire()
             return False
 
-    def _is_stale(self) -> bool:
+    # _reclaimable: 锁可回收 = 读不出内容（无主残渣）或持有者已死；
+    # 持有者活着时退回超时兜底——时间判断从"唯一判据"降级为"兜底"
+    def _reclaimable(self) -> bool:
         try:
             data = json.loads(self._path.read_text(encoding="utf-8"))
-            return time.time() - data.get("ts", 0) > self._stale
         except (ValueError, OSError):
             return True  # 锁文件损坏 = 无主残渣
+        pid = data.get("pid")
+        try:
+            holder_alive = _pid_alive(int(pid)) if pid is not None else False
+        except (TypeError, ValueError):
+            holder_alive = False  # pid 字段缺失/非法 = 旧格式或残渣
+        if holder_alive:
+            return time.time() - data.get("ts", 0) > self._stale
+        return True
 
     def release(self) -> None:
         self._path.unlink(missing_ok=True)
