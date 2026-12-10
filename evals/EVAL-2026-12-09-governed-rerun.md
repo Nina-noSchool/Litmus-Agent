@@ -319,3 +319,63 @@ LITMUS_EXEC=ssh LITMUS_VM=litmus-docker ./.venv/Scripts/python.exe evals/repeat-
 
 §2 的 5 pass / 2 fail、§5 的复跑数字，都是**没有变异闸门**时跑出来的。接线后同等任务
 可能因变异存活降为 unknown，数字大概率会变。复跑完成前，**5/7 不能当最终结论对外讲**。
+
+## 11. 接线后七任务复跑（2026-12-10 谷时，§10.4 的解除）
+
+### 11.1 协议
+
+| 项 | 值 |
+|---|---|
+| harness | litmus 0.1.0 @ `ea2b11e`（变异闸门接线 + put_dir 修复 + 锁探活之后） |
+| 模型 / 计价 | deepseek-flash，谷时 $0.15 / $0.60 / $0.003 per 1M（峰谷按 `_is_peak` 实时判定） |
+| 执行面 | 本机 dind 容器（ssh litmus-docker），与 §2 相同 |
+| 预算闸 | $0.45（未触发） |
+| 花费 / 墙钟 | **$0.1463** / 29m25s |
+| 记账口径 | JSON 的 `terminal` 字段与 totals 为 12-10 后处理补齐（依据各任务账本 DONE 事件，逻辑与驱动 `_terminal()` 同源）；`gate_verdict` 保留**降级前原始判决**口径 |
+
+### 11.2 结果：6 pass + 1 rolled_back
+
+| 任务 | 终态 | 修补轮 | 细节 |
+|---|---|---|---|
+| click-001 | pass | 0 | 1975/2008，25 known failures（环境性） |
+| tblib-001 | pass | 0 | 61/62，1 known failure；**首轮干净通过——§9 三层修复端到端生效**（12-09 复跑 1/2，模型当时仍在改受保护测试） |
+| validators-001 | pass | 0 | 899/899 |
+| validators-002 | pass | 0 | 961/961 |
+| **validators-003** | **rolled_back** | 2 | 1043/1043 全绿仍被判 unknown——见 11.3 |
+| dateutil-001 | pass | 0 | 5056/5246，4 known failures |
+| minidate-001 | pass | 1 | 5/5；第 1 轮 fail → 修补 → pass |
+
+注意：重跑刚落盘时 totals 写的是 pass=7——那是原始判决口径；按终态口径是 **6+1**，
+后处理已修正并在 JSON 里留 `_note`。
+
+### 11.3 validators-003：变异关第一次在真实任务上拦下 pass
+
+账本事件链（三轮同形）：
+
+    run_tests committed   verdict=pass  reported=unknown  mutation_survivors=2
+    mutation_spot_check   survivors=["src/validators/slug.py: line 20: > -> >=",
+                                      "src/validators/slug.py: line 22: > -> >="]
+
+测试 1043 个全绿，但把 agent 修改的 slug.py 第 20/22 行两处 `>` 翻成 `>=` 后测试
+**仍然全绿**——测试没钉住这两处行为。按"unknown 不算过"进修补，两轮消不掉
+（弱点在受保护的测试套件本身，模型无权改测试），预算烧尽 → ROLLBACK，
+回滚后 `tree_hash matches baseline (7d8f2a3a6697)`——**树哈希回滚证明也是第一次
+在真实任务上触发**。
+
+### 11.4 变异关"真跑了"的物理证据
+
+- 7 个任务在 VM 上各留下 `{task_id}-mutation` 工作区（`put_dir` 推送产物，时间戳
+  与运行窗口一致）——工作区存在 = 至少一个变异体被推送并执行过；全程无
+  `mutation-error` 事件。
+- 已知观测缺口：`mutation_spot_check` 事件只记 survivors 不记生成数，"全杀"与
+  "零生成"在账面上同形。VM 工作区存在性排除了本次零生成的可能；生成数埋点待补。
+
+### 11.5 与 §2 / §10.4 的关系
+
+- §10.4 的"复跑完成前 5/7 不能当最终结论"至此解除：带闸门数字为
+  **6 pass + 1 rolled_back**。
+- 可比性纪律：本节与 §2 是不同 harness（§2 无闸门、无净差分、无边界声明），
+  6+1 对 5/2 的变化**不能**归因于闸门单一因素（n=1，治理层夹带多批修复）。
+  唯一可单点归因的是 validators-003：同一任务在 §2 里是 pass，本次被闸门回滚，
+  账本因果链完整（survivors → unknown → budget exhausted → rollback）。
+

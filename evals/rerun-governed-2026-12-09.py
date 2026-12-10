@@ -86,6 +86,30 @@ def _counts(run) -> dict:
     }
 
 
+def _parse_event(line: str) -> dict | None:
+    """账本行 → 事件；残行/坏行丢弃（归因扫描用，生产 reader 的抛错纪律不在这）。"""
+    try:
+        return json.loads(line)
+    except json.JSONDecodeError:
+        return None
+
+
+def _terminal(store: Path) -> dict:
+    """终局事件（最后一次 DONE committed）。
+
+    gr.last_verdict 是降级前的原始判决——变异关把 pass 降 unknown 后走修补，
+    预算烧尽会 ROLLBACK，终态只有账本里的 DONE 事件看得到
+    （validators-003 教训：gate_verdict=pass，终态 rolled_back）。
+    """
+    done: dict = {}
+    for f in sorted(Path(store).rglob("*.jsonl")):
+        for line in f.read_text(encoding="utf-8", errors="replace").splitlines():
+            e = _parse_event(line)
+            if e is not None and e.get("state") == "DONE" and e.get("phase") == "committed":
+                done = e.get("payload") or {}
+    return done
+
+
 def main() -> int:
     cfg = Config.from_env()
     assert cfg.model == MODEL_LOCK, f"MODEL LOCK VIOLATED: {cfg.model!r}"
@@ -153,6 +177,7 @@ def main() -> int:
                     "tool_rounds": rounds,
                     "tool_calls": calls,
                     "final_run": _counts(gr.last_run),
+                    "terminal": _terminal(store),
                 }
             )
         except Exception as exc:  # noqa: BLE001 —— 失败的任务次也是数据
@@ -197,8 +222,18 @@ def main() -> int:
                     "tasks": list(results.values()),
                     "totals": {
                         "tasks": len(results),
-                        "pass": sum(1 for r in results.values() if r.get("gate_verdict") == "pass"),
-                        "fail": sum(1 for r in results.values() if r.get("gate_verdict") not in (None, "pass")),
+                        # 终态口径（rolled_back/unknown 都算没过）——原始 gate_verdict
+                        # 是降级前的判决，validators-003 那种"账面 pass、终态 rolled_back"
+                        # 只有 terminal 看得到
+                        "pass": sum(
+                            1 for r in results.values()
+                            if (r.get("terminal") or {}).get("verdict") == "pass"
+                        ),
+                        "fail": sum(
+                            1 for r in results.values()
+                            if not r.get("error")
+                            and (r.get("terminal") or {}).get("verdict") not in (None, "pass")
+                        ),
                         "error": sum(1 for r in results.values() if r.get("error")),
                         "cost_usd": round(total_cost, 4),
                     },

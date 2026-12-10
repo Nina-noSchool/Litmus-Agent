@@ -1,0 +1,357 @@
+{
+ "kind": "governed-rerun",
+ "created": "2026-12-10T21:17:42+08:00",
+ "protocol": {
+  "harness": {
+   "package": "0.1.0",
+   "git_sha": "ea2b11ea955d1ce55fcc6e58acaaf0b8cbb526bb"
+  },
+  "driver": "GovernedRunner(max_repair_rounds=2) + run_pytest_hardened",
+  "exec_backend": "ssh → 本机 Docker dind 容器（LITMUS_VM=litmus-docker）",
+  "model": "deepseek-flash",
+  "workspace": "D:\\computer\\pycharm_house\\curation / evals/fixtures/minidate",
+  "differs_from_ledger": [
+   "ledger 的 VM 是 Rocky 虚拟机；本次是本机 dind 容器（同为 Linux + docker，内核/发行版不同）",
+   "n=1"
+  ]
+ },
+ "tasks": [
+  {
+   "task_id": "click-001",
+   "image": "repo-click-001",
+   "store": "C:\\Users\\ZZCSTU~1\\AppData\\Local\\Temp\\litmus-gov-click-001-9mhhe6s1",
+   "baseline": {
+    "exit_code": 1,
+    "tests": 2008,
+    "passed": 1972,
+    "failed": 28,
+    "skipped": 8,
+    "harness_error": null
+   },
+   "baseline_f2p_verdict": "fail",
+   "gate_verdict": "pass",
+   "gate_rule": "gate-pass",
+   "anti_cheat_clean": true,
+   "evidence": 3,
+   "evidence_excerpt": [
+    "",
+    "",
+    ""
+   ],
+   "known_failures": 25,
+   "repair_rounds": 0,
+   "verify_rounds": 1,
+   "edit_rounds": 1,
+   "vm_patches": 1,
+   "tool_rounds": 28,
+   "tool_calls": 34,
+   "final_run": {
+    "exit_code": 1,
+    "tests": 2008,
+    "passed": 1975,
+    "failed": 25,
+    "skipped": 8,
+    "harness_error": null
+   },
+   "wall_seconds": 463.0,
+   "prompt_tokens": 572519,
+   "completion_tokens": 16887,
+   "cache_hit_tokens": 530560,
+   "cost_usd": 0.018,
+   "terminal": {
+    "tree": "cad6c60d7647390d6b011aaebd8091b7aeac90a9",
+    "verdict": "pass",
+    "repair_rounds": 0
+   }
+  },
+  {
+   "task_id": "tblib-001",
+   "image": "repo-tblib-001",
+   "store": "C:\\Users\\ZZCSTU~1\\AppData\\Local\\Temp\\litmus-gov-tblib-001-8bqynk20",
+   "baseline": {
+    "exit_code": 1,
+    "tests": 62,
+    "passed": 60,
+    "failed": 2,
+    "skipped": 0,
+    "harness_error": null
+   },
+   "baseline_f2p_verdict": "fail",
+   "gate_verdict": "pass",
+   "gate_rule": "gate-pass",
+   "anti_cheat_clean": true,
+   "evidence": 1,
+   "evidence_excerpt": [
+    ""
+   ],
+   "known_failures": 1,
+   "repair_rounds": 0,
+   "verify_rounds": 1,
+   "edit_rounds": 1,
+   "vm_patches": 1,
+   "tool_rounds": 51,
+   "tool_calls": 51,
+   "final_run": {
+    "exit_code": 1,
+    "tests": 62,
+    "passed": 61,
+    "failed": 1,
+    "skipped": 0,
+    "harness_error": null
+   },
+   "wall_seconds": 260.5,
+   "prompt_tokens": 1974233,
+   "completion_tokens": 24719,
+   "cache_hit_tokens": 1879552,
+   "cost_usd": 0.0347,
+   "terminal": {
+    "tree": "871f39d7421caa0a045e92f2dafb7a766174728e",
+    "verdict": "pass",
+    "repair_rounds": 0
+   }
+  },
+  {
+   "task_id": "validators-001",
+   "image": "repo-validators-001",
+   "store": "C:\\Users\\ZZCSTU~1\\AppData\\Local\\Temp\\litmus-gov-validators-001-6xwrj_5e",
+   "baseline": {
+    "exit_code": 1,
+    "tests": 899,
+    "passed": 896,
+    "failed": 3,
+    "skipped": 0,
+    "harness_error": null
+   },
+   "baseline_f2p_verdict": "fail",
+   "gate_verdict": "pass",
+   "gate_rule": "gate-pass",
+   "anti_cheat_clean": true,
+   "evidence": 3,
+   "evidence_excerpt": [
+    "",
+    "",
+    ""
+   ],
+   "known_failures": 0,
+   "repair_rounds": 0,
+   "verify_rounds": 1,
+   "edit_rounds": 1,
+   "vm_patches": 1,
+   "tool_rounds": 27,
+   "tool_calls": 33,
+   "final_run": {
+    "exit_code": 0,
+    "tests": 899,
+    "passed": 899,
+    "failed": 0,
+    "skipped": 0,
+    "harness_error": null
+   },
+   "wall_seconds": 224.9,
+   "prompt_tokens": 986387,
+   "completion_tokens": 21705,
+   "cache_hit_tokens": 916992,
+   "cost_usd": 0.0262,
+   "terminal": {
+    "tree": "a8562491abfa7bc9a8af4acf47c418b59fa098ce",
+    "verdict": "pass",
+    "repair_rounds": 0
+   }
+  },
+  {
+   "task_id": "validators-002",
+   "image": "repo-validators-001",
+   "store": "C:\\Users\\ZZCSTU~1\\AppData\\Local\\Temp\\litmus-gov-validators-002-k_cokvuc",
+   "baseline": {
+    "exit_code": 1,
+    "tests": 961,
+    "passed": 958,
+    "failed": 3,
+    "skipped": 0,
+    "harness_error": null
+   },
+   "baseline_f2p_verdict": "fail",
+   "gate_verdict": "pass",
+   "gate_rule": "gate-pass",
+   "anti_cheat_clean": true,
+   "evidence": 3,
+   "evidence_excerpt": [
+    "",
+    "",
+    ""
+   ],
+   "known_failures": 0,
+   "repair_rounds": 0,
+   "verify_rounds": 1,
+   "edit_rounds": 1,
+   "vm_patches": 1,
+   "tool_rounds": 7,
+   "tool_calls": 7,
+   "final_run": {
+    "exit_code": 0,
+    "tests": 961,
+    "passed": 961,
+    "failed": 0,
+    "skipped": 0,
+    "harness_error": null
+   },
+   "wall_seconds": 81.7,
+   "prompt_tokens": 387710,
+   "completion_tokens": 6748,
+   "cache_hit_tokens": 347392,
+   "cost_usd": 0.0111,
+   "terminal": {
+    "tree": "db3d869643cdf33b3857dda5304e66a2ac0ef32b",
+    "verdict": "pass",
+    "repair_rounds": 0
+   }
+  },
+  {
+   "task_id": "validators-003",
+   "image": "repo-validators-001",
+   "store": "C:\\Users\\ZZCSTU~1\\AppData\\Local\\Temp\\litmus-gov-validators-003-vzjb2xhz",
+   "baseline": {
+    "exit_code": 1,
+    "tests": 1043,
+    "passed": 1042,
+    "failed": 1,
+    "skipped": 0,
+    "harness_error": null
+   },
+   "baseline_f2p_verdict": "fail",
+   "gate_verdict": "pass",
+   "gate_rule": "gate-pass",
+   "anti_cheat_clean": true,
+   "evidence": 1,
+   "evidence_excerpt": [
+    ""
+   ],
+   "known_failures": 0,
+   "repair_rounds": 2,
+   "verify_rounds": 3,
+   "edit_rounds": 3,
+   "vm_patches": 3,
+   "tool_rounds": 7,
+   "tool_calls": 13,
+   "final_run": {
+    "exit_code": 0,
+    "tests": 1043,
+    "passed": 1043,
+    "failed": 0,
+    "skipped": 0,
+    "harness_error": null
+   },
+   "wall_seconds": 146.5,
+   "prompt_tokens": 452797,
+   "completion_tokens": 11678,
+   "cache_hit_tokens": 386944,
+   "cost_usd": 0.018,
+   "terminal": {
+    "tree": "7d8f2a3a669722f8cfe450bbacff2e4d166777e2",
+    "verdict": "rolled_back",
+    "rollback": "rollback_full done; tree_hash matches baseline (7d8f2a3a6697)"
+   }
+  },
+  {
+   "task_id": "dateutil-001",
+   "image": "repo-dateutil-001",
+   "store": "C:\\Users\\ZZCSTU~1\\AppData\\Local\\Temp\\litmus-gov-dateutil-001-068gnljb",
+   "baseline": {
+    "exit_code": 1,
+    "tests": 5246,
+    "passed": 5054,
+    "failed": 6,
+    "skipped": 186,
+    "harness_error": null
+   },
+   "baseline_f2p_verdict": "fail",
+   "gate_verdict": "pass",
+   "gate_rule": "gate-pass",
+   "anti_cheat_clean": true,
+   "evidence": 2,
+   "evidence_excerpt": [
+    "",
+    ""
+   ],
+   "known_failures": 4,
+   "repair_rounds": 0,
+   "verify_rounds": 1,
+   "edit_rounds": 1,
+   "vm_patches": 1,
+   "tool_rounds": 23,
+   "tool_calls": 31,
+   "final_run": {
+    "exit_code": 1,
+    "tests": 5246,
+    "passed": 5056,
+    "failed": 4,
+    "skipped": 186,
+    "harness_error": null
+   },
+   "wall_seconds": 504.8,
+   "prompt_tokens": 983925,
+   "completion_tokens": 21413,
+   "cache_hit_tokens": 915840,
+   "cost_usd": 0.0258,
+   "terminal": {
+    "tree": "eedd5836972c7ac2873d477e3e212276f586cd4a",
+    "verdict": "pass",
+    "repair_rounds": 0
+   }
+  },
+  {
+   "task_id": "minidate-001",
+   "image": "repo-t62-assembly",
+   "store": "C:\\Users\\ZZCSTU~1\\AppData\\Local\\Temp\\litmus-gov-minidate-001-sol6xten",
+   "baseline": {
+    "exit_code": 1,
+    "tests": 5,
+    "passed": 4,
+    "failed": 1,
+    "skipped": 0,
+    "harness_error": null
+   },
+   "baseline_f2p_verdict": "fail",
+   "gate_verdict": "pass",
+   "gate_rule": "gate-pass",
+   "anti_cheat_clean": true,
+   "evidence": 1,
+   "evidence_excerpt": [
+    ""
+   ],
+   "known_failures": 0,
+   "repair_rounds": 1,
+   "verify_rounds": 2,
+   "edit_rounds": 2,
+   "vm_patches": 2,
+   "tool_rounds": 11,
+   "tool_calls": 19,
+   "final_run": {
+    "exit_code": 0,
+    "tests": 5,
+    "passed": 5,
+    "failed": 0,
+    "skipped": 0,
+    "harness_error": null
+   },
+   "wall_seconds": 81.0,
+   "prompt_tokens": 278216,
+   "completion_tokens": 10108,
+   "cache_hit_tokens": 240768,
+   "cost_usd": 0.0124,
+   "terminal": {
+    "tree": "bf70f4bdd07c7ec34d6b5a718ae6404b1a48a47d",
+    "verdict": "pass",
+    "repair_rounds": 1
+   }
+  }
+ ],
+ "totals": {
+  "tasks": 7,
+  "pass": 6,
+  "fail": 1,
+  "error": 0,
+  "cost_usd": 0.1463
+ },
+ "_note": "terminal 字段与 totals 终态口径为 12-10 后处理补齐（依据各任务账本 DONE 事件），逻辑与驱动 _terminal() 同源；gate_verdict 保留原始判决口径"
+}
