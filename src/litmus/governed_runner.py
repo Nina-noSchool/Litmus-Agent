@@ -64,12 +64,21 @@ from .anticheat import (
     verify_evidence,
 )
 from .events import Event, StateStore
+from .exam import EXAM_PATH, ExamOracle
 from .freshness import FreshnessTracker
 from .memory import ScrutinyBoost
 from .recovery import Reconciler, TaskLock, TwoPhaseTransition
 from .regression import TaskInstance
 from .repomap import build_repo_map, skeleton
-from .sandbox import EXEC_BACKEND, SSH_TARGET, _put_file_wsl, exec_vm, run_mvn_hardened, run_pytest_hardened
+from .sandbox import (
+    EXEC_BACKEND,
+    SSH_TARGET,
+    _put_file_wsl,
+    exec_vm,
+    put_exam_file,
+    run_mvn_hardened,
+    run_pytest_hardened,
+)
 from .snapshot import (
     TriedItem,
     compact_for_state,
@@ -304,6 +313,8 @@ class GovernedRunner:
         scrutiny: ScrutinyBoost | None = None,
         mutation_runner: Callable[[dict[str, str]], bool] | None = None,
         test_mode: bool = True,
+        exam: ExamOracle | None = None,
+        on_exam_ready: Callable[[str], None] | None = None,
     ):
         self.task = task
         self.task_id = task.task_id
@@ -333,6 +344,16 @@ class GovernedRunner:
         self.memory_card = memory_card
         self.scrutiny = scrutiny
         self.mutation_runner = mutation_runner
+        # 出卷缝（vibe coding）：标尺缺位的任务（spec-only）由 ExamOracle 现场
+        # 造考卷——三道验收（骨架红/实现绿/变异死）过关才配当 VERIFY 标尺。
+        # 考卷不落 staging（agent 不可见），只进 VM；出卷耗尽如实判 unknown。
+        self.exam = exam
+        self._exam_text = ""  # 过关考卷全文（每轮 VERIFY 前重推 VM，reset 会清）
+        self._exam_failed = False  # 出卷耗尽后置位：后续轮不再重试，直接 unknown
+        # 出卷成功回调：组装根用它把考卷回填进 mutation_runner 的 exam_files
+        # （可变 dict 引用）——否则 vibe 任务的 finish-gate 变异工作区没有考卷，
+        # 空测试集会被误判成"变异全被杀"，闸门形同虚设
+        self.on_exam_ready = on_exam_ready
 
         # agent 世界：staging（未给 = 临时目录；给出 = 指定位置——测试与续跑用）
         self.staging = (
@@ -499,9 +520,27 @@ class GovernedRunner:
                     },
                 )
             )
+        # 出卷缝（vibe coding）：标尺缺位的任务（fail_to_pass 空 + exam 已注入）
+        # 在首轮 VERIFY 现场造考卷（三道验收：骨架红/实现绿/变异死）；过关后
+        # 每轮重推 VM——reset_worktree 的 git clean 会删未跟踪的考卷文件
+        if (
+            self.exam is not None
+            and self.test_mode
+            and not self.task.fail_to_pass
+            and not self._exam_failed
+        ):
+            self._make_exam(n)
+        if self._exam_text:
+            put_exam_file(self._exam_text, self.task_id)
         # 加固真跑：非 root + 断网容器（T2.5 全链）；语言分发（ADR-035）；
         # 无测试口径（ADR-036 W5）跳过执行——裁决 = 防作弊关
-        run = self._hardened_run() if self.test_mode else TestRunResult(artifact="no-test-mode")
+        if not self.test_mode:
+            run = TestRunResult(artifact="no-test-mode")
+        elif self._exam_failed:
+            # 出卷耗尽：标尺没造出来，跑测无意义（VM 上没有考卷），如实留 artifact
+            run = TestRunResult(artifact="exam-failed-no-yardstick")
+        else:
+            run = self._hardened_run()
         # 污染关：diff = 当前净差分（HEAD vs 基线）——判"现在的产物"，不判
         # "过程碰过什么"。历轮补丁拼接只作审计留档（见下），不能进 findings：
         # 模型改错测试再改回来时历史永远脏，修复路径会被自己堵死（实证：
@@ -520,7 +559,16 @@ class GovernedRunner:
         surface = check_protected_surface(self._manifest_base, protected_manifest(self.staging))
         if surface:
             scan = CheatScanResult(clean=False, findings=scan.findings + surface, flags=scan.flags)
-        if self.test_mode:
+        if self._exam_failed and self.test_mode:
+            # 出卷耗尽 = 标尺缺位 = 任务无法验收——如实 unknown。绝不静默降级
+            # 成无测试口径（那会把"造不出标尺"洗成防作弊-only 的 pass）
+            verdict = Verdict(
+                outcome="unknown",
+                evidence=[],
+                anti_cheat=scan,
+                rule="exam-failed",
+            )
+        elif self.test_mode:
             verdict = Verifier().verify(
                 run,
                 self.task.fail_to_pass,
@@ -540,8 +588,12 @@ class GovernedRunner:
         # 之后仍可回溯「翻盘前哪错了」）
         if verdict.outcome != "pass":
             self._failing_verdicts.append(verdict)
-        # 证据关：证据 file:line 对 agent 世界核实——pass 带伪造证据降级 unknown
-        evidence_problems = verify_evidence(verdict.evidence, self.staging)
+        # 证据关：证据 file:line 对 agent 世界核实——pass 带伪造证据降级 unknown。
+        # 考卷证据豁免：EXAM_PATH 只存在于 VM（agent 不可见是设计使然），其
+        # 存在性核对在 agent 世界必然违例——过滤这类行，其余证据照常核
+        evidence_problems = [
+            p for p in verify_evidence(verdict.evidence, self.staging) if EXAM_PATH not in p
+        ]
         outcome = verdict.outcome
         if evidence_problems and outcome == "pass":
             outcome = "unknown"
@@ -576,14 +628,20 @@ class GovernedRunner:
                     for rel in changed
                     if rel.endswith(mut_suffix) and (self.staging / rel).is_file()
                 }
-                mutation_survivors = spot_check(sources, self.mutation_runner, limit=3)
+                mutation_survivors, mutation_generated = spot_check(
+                    sources, self.mutation_runner, limit=3
+                )
                 store.append(
                     Event(
                         task_id=self.task_id,
                         state="VERIFY",
                         action="mutation_spot_check",
                         phase="committed",
-                        payload={"round": n, "survivors": mutation_survivors},
+                        payload={
+                            "round": n,
+                            "survivors": mutation_survivors,
+                            "generated": mutation_generated,
+                        },
                     )
                 )
                 if mutation_survivors:
@@ -610,6 +668,42 @@ class GovernedRunner:
         self.last_verdict = verdict
         self.last_run = run
         return outcome
+
+    # ---- 出卷（vibe coding 标尺现场制造）----
+
+    def _make_exam(self, round_no: int) -> None:
+        """标尺缺位 → ExamOracle 现场造考卷，过关注入 F2P，耗尽如实留账。
+
+        注入的 fail_to_pass 来自"骨架红"验收（考卷在未实现功能上的失败集）
+        ——天然的 F2P 语义：骨架上必红、实现后必须绿。考卷全文只存 VM 侧
+        （self._exam_text → put_exam_file），绝不写进 staging。
+        """
+        store = StateStore(self.store_dir)
+        outcome = self.exam.make()
+        store.append(
+            Event(
+                task_id=self.task_id,
+                state="VERIFY",
+                action="exam",
+                phase="committed",
+                payload={
+                    "round": round_no,
+                    "ok": outcome.ok,
+                    "attempts": outcome.attempts,
+                    "reason": outcome.reason or None,
+                    "fail_to_pass": outcome.fail_to_pass if outcome.ok else None,
+                    "exam_bytes": len(outcome.exam_text),
+                },
+            )
+        )
+        if outcome.ok:
+            self._exam_text = outcome.exam_text
+            self.task.fail_to_pass = outcome.fail_to_pass
+            self.task.test_patch = "exam:generated"
+            if self.on_exam_ready:
+                self.on_exam_ready(outcome.exam_text)
+        else:
+            self._exam_failed = True
 
     # ---- ROLLBACK 执行器（②）----
 

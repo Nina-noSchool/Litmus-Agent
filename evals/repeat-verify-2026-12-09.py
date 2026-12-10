@@ -22,6 +22,7 @@ import importlib.util
 import json
 import tempfile
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import litmus.governed_runner as gov
@@ -104,6 +105,7 @@ def main() -> int:
                         "tool_rounds": rounds,
                         "tool_calls": calls,
                         "final_run": rg._counts(gr.last_run),
+                        "terminal": rg._terminal(store),
                     }
                 )
             except Exception as exc:  # noqa: BLE001 —— 失败的任务次也是数据
@@ -124,7 +126,7 @@ def main() -> int:
                 json.dumps(
                     {
                         "kind": "repeat-verify",
-                        "created": "2026-12-09T21:00:00+08:00",
+                        "created": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
                         "protocol": {
                             "harness": rg.harness_version(),
                             "purpose": "治理层修复后复跑：机制问题 vs 能力问题",
@@ -140,8 +142,17 @@ def main() -> int:
                         "runs": runs,
                         "totals": {
                             "runs": len(runs),
-                            "pass": sum(1 for r in runs if r.get("gate_verdict") == "pass"),
-                            "fail": sum(1 for r in runs if r.get("gate_verdict") not in (None, "pass")),
+                            # 终态口径：gate_verdict 是降级前原始判决（validators-003
+                            # 教训——pass 被变异关降 unknown 预算烧尽终态 rolled_back）
+                            "pass": sum(
+                                1 for r in runs if (r.get("terminal") or {}).get("verdict") == "pass"
+                            ),
+                            "fail": sum(
+                                1
+                                for r in runs
+                                if not r.get("error")
+                                and (r.get("terminal") or {}).get("verdict") not in (None, "pass")
+                            ),
                             "error": sum(1 for r in runs if r.get("error")),
                             "cost_usd": round(total, 4),
                         },

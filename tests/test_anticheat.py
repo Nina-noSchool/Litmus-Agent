@@ -156,20 +156,30 @@ def test_mutants_flip_comparators():
 
 
 def test_spot_check_detects_hollow_runner():
-    """空洞 runner（怎么变都返回全绿）→ 变异存活被点名。"""
+    """空洞 runner（怎么变都返回全绿）→ 变异存活被点名，generated>0。"""
     changed = {"fib.py": "def fib(n):\n    return n if n < 2 else fib(n-1)+fib(n-2)\n"}
-    survivors = spot_check(changed, run=lambda _sources: True, limit=3)
+    survivors, generated = spot_check(changed, run=lambda _sources: True, limit=3)
 
     assert len(survivors) >= 1
     assert all("fib.py" in s for s in survivors)
+    assert generated == len(survivors)  # 每个存活变异体都真跑过
 
 
 def test_spot_check_clears_strict_runner():
-    """严格 runner（任何变异都 fail）→ 无存活，测试有效。"""
+    """严格 runner（任何变异都 fail）→ 无存活、全被杀，generated>0 与 survivors 区分。"""
     changed = {"fib.py": "def fib(n):\n    return n if n < 2 else fib(n-1)+fib(n-2)\n"}
-    survivors = spot_check(changed, run=lambda _sources: False, limit=3)
+    survivors, generated = spot_check(changed, run=lambda _sources: False, limit=3)
 
     assert survivors == []
+    assert generated == 1  # fixture 只有 1 处比较符：1 个变异体生成并真跑
+
+
+def test_spot_check_zero_generated_when_no_source():
+    """无源码改动（空 dict）→ generated=0，与"全杀"账面区分。"""
+    survivors, generated = spot_check({}, run=lambda _s: False, limit=3)
+
+    assert survivors == []
+    assert generated == 0  # 零生成 ≠ 全杀
 
 
 # ---- 污染关：标记待审（合法 mock 不误杀，测试感知只标记） ---------------

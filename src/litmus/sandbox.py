@@ -28,6 +28,7 @@ import os
 import re
 import subprocess
 import tarfile
+import tempfile
 import time
 from pathlib import Path
 
@@ -384,6 +385,36 @@ def put_dir(local: Path, task_id: str) -> str:
     if proc.returncode != 0:
         raise RuntimeError("scp failed: " + proc.stderr[:300])
     return vm_dir
+
+
+_PUT_EXAM_TEMPLATE = "mkdir -p __DIR__/tests && echo EXAM_DIR_OK"
+
+
+def put_exam_file(text: str, task_id: str) -> None:
+    """考卷推主工作区的 tests/test_exam.py（幂等，标尺专用）。
+
+    考卷是验收标尺不是 agent 产物——**绝不落进 staging**（agent 世界）：
+    模型看到考卷内容就能 hardcode 过卷。reset_worktree 的 git clean 会删
+    未跟踪文件，所以每轮 VERIFY 前都要重推（幂等）。
+    """
+    vm_dir = workspace_dir(task_id)
+    code, out, err = exec_vm(_PUT_EXAM_TEMPLATE.replace("__DIR__", vm_dir))
+    if code != 0 or "EXAM_DIR_OK" not in out:
+        raise RuntimeError("exam dir prep failed: " + (err or out)[:300])
+    if EXEC_BACKEND == "wsl":
+        _put_file_wsl(vm_dir + "/tests/test_exam.py", text.encode("utf-8"))
+        return
+    with tempfile.TemporaryDirectory() as td:
+        local = Path(td) / "test_exam.py"
+        local.write_text(text, encoding="utf-8")
+        remote = SSH_TARGET + ":" + vm_dir + "/tests/test_exam.py"
+        proc = subprocess.run(
+            ["scp", str(local), remote],
+            capture_output=True, check=False, text=True,
+            encoding="utf-8", errors="replace", timeout=300,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError("exam scp failed: " + proc.stderr[:300])
 
 
 # parse_pytest: pytest -v 文本 → TestOutcome 列表（薄委托 ctxgov 的证据级解析器）

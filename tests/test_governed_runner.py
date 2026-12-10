@@ -565,3 +565,143 @@ def test_lock_contention(vm, tmp_path):
             gr.run(TASK.issue_text)
     finally:
         lock.release()
+
+
+# ---- 出卷缝（vibe coding）：标尺现场制造 → 注入 F2P → 三态裁决 ----
+
+import litmus.exam as exam_mod
+from litmus.exam import ExamOracle
+
+EXAM_F2P = ["tests/test_exam.py::test_basic", "tests/test_exam.py::test_blank_fold"]
+GOOD_EXAM = (
+    '"""exam."""\n'
+    "from minidate import is_leap\n\n\n"
+    "def test_century():\n"
+    "    assert not is_leap(1900)\n\n\n"
+    "def test_div400():\n"
+    "    assert is_leap(2000)\n"
+)
+def _exam_task() -> TaskInstance:
+    """vibe 任务工厂：pydantic 模型可变，出卷会往实例上注入 F2P——每测试新建防串场。"""
+    return TaskInstance(
+        task_id="gov-exam-001",
+        repo_url="fixture://inline",
+        base_commit="baseline",
+        issue_text="实现 minidate 的世纪年规则。",
+        test_patch="exam:generated",
+        fail_to_pass=[],
+        pass_to_pass=[],
+    )
+
+
+def test_exam_success_wires_f2p_and_mutation_box(vm, tmp_path, monkeypatch):
+    """出卷成功 → F2P 注入 + 考卷回填 mutation box + 六态照常走到 DONE-pass。"""
+    fixture = _make_fixture(tmp_path)
+    staging = tmp_path / "staging"
+    store = tmp_path / "store"
+
+    # exam 模块的执行缝替身：骨架红（buggy core）/ 实现绿 / 变异被杀
+    def exam_run(task_id, image, targets="tests", timeout=600):
+        if task_id.endswith("-skeleton"):
+            return TestRunResult(
+                tests=[TestOutcome(name=n, outcome="fail") for n in EXAM_F2P], exit_code=1
+            )
+        if task_id.endswith("-examimpl"):
+            return TestRunResult(tests=[], exit_code=0)
+        if task_id.endswith("-exammut"):
+            return TestRunResult(tests=[], exit_code=1)
+        raise AssertionError(task_id)
+
+    monkeypatch.setattr(exam_mod, "run_pytest_hardened", exam_run)
+    monkeypatch.setattr(exam_mod, "put_dir", lambda local, task_id: "~/ws")
+    pushed: list[str] = []
+    monkeypatch.setattr(gov, "put_exam_file", lambda text, task_id: pushed.append(task_id))
+
+    # VERIFY 主跑测替身：考卷用例按 core.py 是否含 400 判红绿（骨架红语义）
+    def vibe_run(task_id, image, targets="tests", timeout=600):
+        core = vm.files.get("minidate/core.py", b"").decode("utf-8")
+        ok = "400" in core
+        tests = [TestOutcome(name=n, outcome="pass" if ok else "fail") for n in EXAM_F2P]
+        return TestRunResult(tests=tests, exit_code=0 if ok else 1, artifact="/ws/x")
+
+    monkeypatch.setattr(gov, "run_pytest_hardened", vibe_run)
+
+    class ExamLLM:
+        prompts: list = []  # noqa: RUF012 —— 类属性收集器（测试替身，非数据类字段）
+
+        def chat(self, messages, **_kw):
+            ExamLLM.prompts.append(messages[-1]["content"])
+            return LLMResponse(content=GOOD_EXAM)
+
+    exam_box: dict[str, str] = {}
+    task = _exam_task()
+    oracle = ExamOracle(
+        ExamLLM(), task.task_id, "img:1", fixture, staging,
+        spec=task.issue_text, max_attempts=3, timeout=60,
+    )
+    gr = GovernedRunner(
+        task, fixture, "img:1", ScriptedLLM(_pass_script(staging, fixture)), store,
+        staging=staging, mutation_runner=lambda _s: False,  # 恒杀 → finish-gate 不降级
+        exam=oracle, on_exam_ready=lambda text: exam_box.__setitem__("tests/test_exam.py", text),
+    )
+    gr.run(task.issue_text)
+
+    events = StateStore(store).replay(task.task_id)
+    exam_events = [e for e in events if e.action == "exam"]
+    assert len(exam_events) == 1 and exam_events[0].payload["ok"] is True
+    assert task.fail_to_pass == EXAM_F2P  # 标尺注入（骨架红 = F2P 语义）
+    assert task.test_patch == "exam:generated"
+    assert exam_box["tests/test_exam.py"].strip() == GOOD_EXAM.strip()  # 考卷回填变异关
+    assert pushed == [task.task_id]  # 考卷推主工作区（重推次数 ≥ VERIFY 轮数）
+    assert ExamLLM.prompts and "出题纪律" in ExamLLM.prompts[0]
+    done = [e for e in events if e.state == "DONE"][-1]
+    assert done.payload["verdict"] == "pass"
+
+
+def test_exam_exhausted_reports_unknown_and_never_retries(vm, tmp_path, monkeypatch):
+    """出卷耗尽 → rule=exam-failed 的 unknown，后续轮不再重试，预算烧尽 ROLLBACK。"""
+    fixture = _make_fixture(tmp_path)
+    staging = tmp_path / "staging"
+    store = tmp_path / "store"
+
+    def exam_run(task_id, image, targets="tests", timeout=600):  # 骨架恒全绿 = 考卷无验收力
+        if task_id.endswith("-skeleton"):
+            return TestRunResult(tests=[TestOutcome(name="t", outcome="pass")], exit_code=0)
+        raise AssertionError(task_id)
+
+    monkeypatch.setattr(exam_mod, "run_pytest_hardened", exam_run)
+    monkeypatch.setattr(exam_mod, "put_dir", lambda local, task_id: "~/ws")
+
+    class ExamLLM:
+        def __init__(self):
+            self.prompts: list[str] = []
+
+        def chat(self, messages, **_kw):
+            self.prompts.append(messages[-1]["content"])
+            return LLMResponse(content="def test_nothing():\n    assert True\n")
+
+    exam_llm = ExamLLM()
+    task = _exam_task()
+    oracle = ExamOracle(
+        exam_llm, task.task_id, "img:1", fixture, staging,
+        spec=task.issue_text, max_attempts=3, timeout=60,
+    )
+    gr = GovernedRunner(
+        task, fixture, "img:1",
+        ScriptedLLM(_pass_script(staging, fixture) * 2),  # unknown→REPAIR 会再进一轮 EDIT
+        store,
+        staging=staging, max_repair_rounds=1,  # unknown → REPAIR 即预算烧尽 → ROLLBACK
+        exam=oracle,
+    )
+    gr.run(task.issue_text)
+
+    events = StateStore(store).replay(task.task_id)
+    exam_events = [e for e in events if e.action == "exam"]
+    assert len(exam_events) == 1  # 只出卷一次，耗尽后置位不再重试
+    assert exam_events[0].payload["ok"] is False and len(exam_events[0].payload["attempts"]) == 3
+    assert len(exam_llm.prompts) == 3  # 三次尝试全在账
+    runs = [e for e in events if e.action == "run_tests" and e.phase == "committed"]
+    assert runs and runs[-1].payload["rule"] == "exam-failed"
+    assert runs[-1].payload["reported"] == "unknown"
+    assert task.fail_to_pass == []  # 标尺没造出来，不得伪造
+    assert gr.last_verdict is None or gr.last_verdict.outcome != "pass"

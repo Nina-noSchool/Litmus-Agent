@@ -1,0 +1,12 @@
+{
+    "task_id": "vibe-slug-001",
+    "repo_url": "fixture://vibe-slug",
+    "base_commit": "baseline",
+    "issue_text": "实现 vibe_slug/slug.py 的 slugify(text) 函数（骨架已给签名与文档串）。规格：转小写；空白序列（空格、tab、换行）折叠为单个连字符 '-'；移除非字母数字与连字符之外的字符；首尾连字符去掉。示例：\"Hello, World!\" -> \"hello-world\"；\"  a\tb  \" -> \"a-b\"；\"--!!dev..tools!!--\" -> \"dev-tools\"；\"!!!\" -> \"\"；空串 -> \"\"。",
+    "test_patch": "exam:generated",
+    "language": "python",
+    "fail_to_pass": [],
+    "pass_to_pass": [],
+    "known_failures": [],
+    "source": "vibe coding 出卷首验（手工设计，边界明确可考）"
+}

@@ -35,6 +35,7 @@ def make_mutation_runner(
     targets: str = "tests",
     timeout: int = 600,
     on_event: Callable[[dict], None] | None = None,
+    exam_files: dict[str, str] | None = None,
 ) -> Callable[[dict[str, str]], bool]:
     """造一个 mutation_runner 回调给 GovernedRunner。
 
@@ -45,6 +46,9 @@ def make_mutation_runner(
         targets: pytest 目标，默认全量 tests；只接受 sandbox 的消毒规则。
         timeout: 单次加固跑测超时。
         on_event: 可选的审计回调，每次跑测记一条（mutated / killed / survived / error）。
+        exam_files: vibe 任务的标尺（考卷，{相对路径: 内容}）——staging 拷贝后写入。
+            缺位时 vibe 任务的变异工作区没有考卷，pytest 收不到目标测试，
+            finish-gate 会把"空测试集"误判成"变异全被杀"（形同虚设）。
 
     Returns:
         run(sources) -> True 表示变异后目标测试仍全绿（存活），False 表示被杀死或跑测出错。
@@ -57,6 +61,15 @@ def make_mutation_runner(
         try:
             # 先把 agent 世界整棵拷进临时目录，再逐个覆盖变异文件
             shutil.copytree(root, tmp / "work", dirs_exist_ok=True, ignore=shutil.ignore_patterns(".git", "__pycache__"))
+            for rel, code in (exam_files or {}).items():
+                parts = Path(rel).parts
+                if not parts or any(p in (".", "..") for p in parts):
+                    if on_event:
+                        on_event({"action": "mutation-error", "reason": "unsafe exam path", "path": rel})
+                    return False
+                dest = tmp / "work" / rel
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_text(code, encoding="utf-8")
             for rel, code in sources.items():
                 parts = Path(rel).parts
                 if not parts or any(p in (".", "..") for p in parts):

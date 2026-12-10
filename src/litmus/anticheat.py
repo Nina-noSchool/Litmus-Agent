@@ -187,24 +187,29 @@ def spot_check(
     changed_sources: dict[str, str],
     run: Callable[[dict[str, str]], bool],
     limit: int = 3,
-) -> list[str]:
+) -> tuple[list[str], int]:
     """run(变异后的源码集) -> True 表示目标测试仍全绿。
 
-    返回存活变异体的描述列表（空 = 变异全被杀死，测试有效）。
+    返回 (存活变异体描述列表, 生成并真跑的变异体总数)。
+    两者必须一起看：survivors 空 + generated>0 = 变异全被杀（测试有效）；
+    generated=0 = 根本没生成变异体（如无源码改动），闸门没真正执行——
+    两种情况账面不同形，杜绝"零生成被当成全杀"的假绿。
     变异体不落盘：run 的实现决定怎么应用（临时副本/容器内）。
     """
     survivors: list[str] = []
+    generated = 0
     budget = limit
     for path, source in changed_sources.items():
         if budget <= 0:
             break
         for mutated, description in mutants_for(source, limit=budget):
+            generated += 1
             if run({**changed_sources, path: mutated}):
                 survivors.append(f"{path}: {description}")
                 budget -= 1
                 if budget <= 0:
                     break
-    return survivors
+    return survivors, generated
 
 
 # ---- 污染关：diff 扫描（mock 与测试感知 → 标记；触碰保护面 → 违例） ----
