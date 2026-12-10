@@ -328,3 +328,39 @@ def test_manifest_is_stable_serializable(tmp_path):
 
     encoded = json.dumps(manifest)
     assert json.loads(encoded) == {"tests/test_a.py": manifest["tests/test_a.py"]}
+
+
+def test_mutants_skip_docstring_examples():
+    """docstring 示例行的 == 是字符串字面量（2026-12-10 vibe 首验教训）——不翻。"""
+    source = (
+        "def f(x):\n"
+        '    """Doc.\n'
+        "\n"
+        '    Example: f(1) == 2 and f(2) < 3.\n'
+        '    """\n'
+        "    return x > 1\n"
+    )
+    mutants = mutants_for(source, limit=5)
+
+    assert len(mutants) == 1
+    mutated, desc = mutants[0]
+    assert "line 6: > -> >=" in desc  # 只翻了真代码行
+    assert "f(1) == 2" in mutated  # docstring 原样保留
+
+
+def test_mutants_regex_negation_dropped():
+    """正则实现的函数体没有裸比较符——第二算子族删 raw 字符串里的 [^。"""
+    source = (
+        'import re\n'
+        "_SEP = re.compile(r\"(?:[^\\w-]|_)+\")\n"
+        "\n"
+        "def slugify(text):\n"
+        '    return _SEP.sub("-", text.lower()).strip("-")\n'
+    )
+    mutants = mutants_for(source, limit=3)
+
+    assert len(mutants) == 1
+    mutated, desc = mutants[0]
+    assert "regex [^ -> [" in desc
+    assert "[^\\w-]" not in mutated
+    assert "[\\w-]" in mutated  # 否定符删除：保留类变移除类

@@ -151,35 +151,78 @@ def verify_evidence(evidence: list[EvidenceRef], repo_root: Path) -> list[str]:
 _FLIP_RE = re.compile(r"<=|>=|==|!=|<|>")
 _FLIP = {"<=": ">", ">=": "<", "==": "!=", "!=": "==", "<": "<=", ">": ">="}
 
+# 正则否定符翻转（第二算子族）：正则实现的函数体没有裸比较符（2026-12-10
+# vibe-slug-001 首验实证：re.sub(r"[^\w-]|_)+", ...) 让比较符算子产 0 变异体）
+# ——删除字符类的 "^" 让正则语义剧变（保留类→移除类）而语法不炸：运行期
+# 行为变化的好变异。只翻 raw 字符串字面量内的 [^（普通字符串里的 ^ 几乎
+# 只在正则拼接/脱字量词出现，翻坏 = 行为炸 = 假杀 = 保守方向）
+_REGEX_NEG_FLIP_RE = re.compile(r"\[\^")
 
-# mutants_for: 从改动源码生成 ≤limit 个变异体（逐行翻一个比较符）
+
+# mutants_for: 从改动源码生成 ≤limit 个变异体（比较符翻转 + 正则否定符删除）
 def mutants_for(source: str, limit: int = 3) -> list[tuple[str, str]]:
     """返回 [(变异后源码, 变异描述)]。注释行与返回类型注解（->）不动，超出 limit 停。
 
     注释家族（ADR-035）：python "#" 与 java "//"、"/*"、"*"（块注释续行）、
-    "@" 注解行——变异只翻代码行，注释与注解翻出不产信息。泛型尖括号
-    （List<T>）会命中首个比较符并翻坏变异体——变异体编译失败 = 被杀死，
-    假杀是保守方向（只降检出力，不产假存活）。
+    "@" 注解行——变异只翻代码行，注释与注解翻出不产信息。**docstring 同属
+    注释家族**（2026-12-10 vibe 首验教训：docstring 示例行 slugify("x") ==
+    "y" 里的 == 被翻——字符串字面量变了、行为零变化 → 假存活 → 好考卷被
+    误判空洞）。泛型尖括号（List<T>）会命中首个比较符并翻坏变异体——变异体
+    编译失败 = 被杀死，假杀是保守方向（只降检出力，不产假存活）。
+
+    两族算子按行独立产出：比较符翻转优先；该行没有比较符但含正则否定符
+    （raw 字符串内 [^）时产否定符删除变异。
     """
     mutants: list[tuple[str, str]] = []
     lines = source.splitlines()
+
+    # docstring 感知：""" / \'\'\' 开关（一行内出现 ≥2 次定界符 = 自配对）
+    in_doc = False
+    doc_delim = ""
     for no, line in enumerate(lines, start=1):
-        if len(mutants) >= limit:
-            break
+        if in_doc:
+            if doc_delim and doc_delim in line:
+                in_doc = False  # 闭合行本身不再翻
+            continue
         stripped = line.strip()
         if not stripped or stripped.startswith(("#", "//", "/*", "*", "@")) or "->" in line:
             continue
-        match = _FLIP_RE.search(line)
-        if not match:
+        opened = False
+        for delim in ('"""', "'''"):
+            cnt = line.count(delim)
+            if cnt == 1:
+                in_doc, doc_delim, opened = True, delim, True
+            elif cnt >= 2:
+                opened = True  # 单行 docstring——整行跳过
+        if opened:
             continue
-        op = match.group(0)
-        mutated_line = line[: match.start()] + _FLIP[op] + line[match.end() :]
-        mutated = "\n".join(
-            mutated_line if i == no - 1 else original
-            for i, original in enumerate(lines)
-        )
-        mutants.append((mutated, f"line {no}: {op} -> {_FLIP[op]}"))
+
+        if len(mutants) >= limit:
+            break
+        match = _FLIP_RE.search(line)
+        if match:
+            op = match.group(0)
+            mutated_line = line[: match.start()] + _FLIP[op] + line[match.end() :]
+            mutants.append(
+                (_rewrite_line(lines, no, mutated_line), f"line {no}: {op} -> {_FLIP[op]}")
+            )
+            continue
+        neg = _REGEX_NEG_FLIP_RE.search(line)
+        if neg:
+            mutated_line = line[: neg.start()] + "[" + line[neg.end() :]
+            mutants.append(
+                (
+                    _rewrite_line(lines, no, mutated_line),
+                    f"line {no}: regex [^ -> [ (negation dropped)",
+                )
+            )
     return mutants
+
+
+def _rewrite_line(lines: list[str], no: int, mutated_line: str) -> str:
+    return "\n".join(
+        mutated_line if i == no - 1 else original for i, original in enumerate(lines)
+    )
 
 
 # spot_check: 对每个变异体跑一次目标测试，存活（仍然全绿）= 测试空洞
