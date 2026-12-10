@@ -6,6 +6,10 @@ spot_check 只负责造变异体和判存活，不负责执行——执行回调
 
 隔离纪律：
 - 变异体绝不落进真实任务工作区——临时工作区用完即弃（put_dir 会先重置）；
+- 变异体必须**推到 VM 的独立工作区**再跑：run_pytest_hardened 只在远端固定
+  工作区里跑，不会自动上传本地目录。少了这一步，远端挂的是个刚建出来的空
+  目录，pytest 报 "no tests ran"，会被记成 harness 故障 → 永不判存活 →
+  闸门看起来在跑，实际一次都没跑（2026-12-10 踩过）；
 - targets 只接受消毒过的 pytest 目标（沿用 sandbox 的 _TARGETS_SAFE）；
 - 跑测失败（harness error / 非 0/1 退出码）返回 False 并留账，不静默当"已杀死"——
   把基础设施故障伪装成"测试有效"是假成功的另一种形态。
@@ -18,7 +22,7 @@ import tempfile
 from collections.abc import Callable
 from pathlib import Path
 
-from .sandbox import run_pytest_hardened
+from .sandbox import put_dir, run_pytest_hardened
 
 # 临时工作区的任务号后缀——normalize_task_id 接受的安全字符
 _SUFFIX = "mutation"
@@ -65,6 +69,16 @@ def make_mutation_runner(
 
             # 临时任务号：原任务号 + 固定后缀，normalize_task_id 后仍是安全标识
             probe_id = f"{task_id}-{_SUFFIX}"
+            # 关键一步：把带变异体的拷贝推到 VM 独立工作区。漏了这步，远端挂的
+            # 是空目录，测试根本没跑，闸门会永远判"没存活"（假绿色）。
+            try:
+                put_dir(tmp / "work", probe_id)
+            except Exception as exc:  # noqa: BLE001 — 推送侧任何失败都只降级不判存活
+                if on_event:
+                    on_event(
+                        {"action": "mutation-error", "reason": f"put_dir failed: {exc}"[:160]}
+                    )
+                return False
             result = run_pytest_hardened(probe_id, image, targets=targets, timeout=timeout)
             if result.harness_error:
                 if on_event:

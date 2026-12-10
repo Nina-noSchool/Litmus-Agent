@@ -6,7 +6,7 @@
 ![engine](https://img.shields.io/badge/engine-2170_LoC-informational)
 ![governance](https://img.shields.io/badge/governance-~3400_LoC-red)
 
-**engine-2170_LoC** · 56 files · 12,252 physical lines · 9,460 net
+**engine-2170_LoC** · 56 files · 12,266 physical lines · 9,472 net
 
 [简体中文](./README.md) | [English](./README_EN.md)
 
