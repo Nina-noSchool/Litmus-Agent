@@ -75,7 +75,13 @@ def main() -> int:
             t0 = time.time()
             entry: dict = {"task_id": task_id, "rep": rep + 1, "store": str(store)}
             try:
-                gr = GovernedRunner(task, fixture, image, llm, store, max_repair_rounds=rg.MAX_REPAIR_ROUNDS)
+                from litmus.mutation import make_mutation_runner
+
+                gr = GovernedRunner(
+                    task, fixture, image, llm, store, max_repair_rounds=rg.MAX_REPAIR_ROUNDS
+                )
+                # staging 构造期已定，变异回调直接拿现成路径
+                gr.mutation_runner = make_mutation_runner(task_id, image, gr.staging)
                 base_run = run_pytest_hardened(task_id, image, targets="tests", timeout=900)
                 entry["baseline"] = rg._counts(base_run)
                 entry["baseline_f2p_verdict"] = Verifier().verify(
@@ -120,6 +126,7 @@ def main() -> int:
                         "kind": "repeat-verify",
                         "created": "2026-12-09T21:00:00+08:00",
                         "protocol": {
+                            "harness": rg.harness_version(),
                             "purpose": "治理层修复后复跑：机制问题 vs 能力问题",
                             "fixes": [
                                 "污染关改用净差分（HEAD vs 基线）判 fail；历史触碰降级为 [history] flag",

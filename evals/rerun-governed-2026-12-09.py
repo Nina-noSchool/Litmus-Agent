@@ -11,11 +11,13 @@ dind 容器（ssh litmus-docker，LITMUS_EXEC=ssh 原样生效，源码零改动
 """
 
 import json
+import subprocess
 import sys
 import tempfile
 import time
 from pathlib import Path
 
+import litmus
 import litmus.governed_runner as gov
 from litmus.config import Config
 from litmus.governed_runner import GovernedRunner
@@ -31,6 +33,21 @@ OUT = HERE / "rerun-governed-2026-12-09.json"
 MODEL_LOCK = "deepseek-flash"
 MAX_REPAIR_ROUNDS = 2
 MAX_TOTAL_COST = 1.0  # 兜底闸门：本批复跑预算上限（美元）
+
+def harness_version() -> dict[str, str]:
+    """账本里的 harness 身份：Trial by Trace 的教训——(model, harness) 才是评测原子单位。
+
+    只记 model 时，harness 一改就无法区分数字变化来自模型还是治理层。
+    版本取包版本号，sha 取当前 checkout——两者都要能在事后复现当时跑的代码。
+    """
+    try:
+        sha = subprocess.run(
+            ["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True, cwd=HERE
+        ).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        sha = "unknown"
+    return {"package": litmus.__version__, "git_sha": sha}
+
 
 TASKS = [
     ("click-001", CUR / "click-base", "repo-click-001"),
@@ -101,7 +118,13 @@ def main() -> int:
         error = None
         entry: dict = {"task_id": task_id, "image": image, "store": str(store)}
         try:
-            gr = GovernedRunner(task, fixture, image, llm, store, max_repair_rounds=MAX_REPAIR_ROUNDS)
+            from litmus.mutation import make_mutation_runner
+
+            gr = GovernedRunner(
+                task, fixture, image, llm, store, max_repair_rounds=MAX_REPAIR_ROUNDS
+            )
+            # staging 在构造期就定死了，变异回调可以直接拿它——不必延迟到跑测时
+            gr.mutation_runner = make_mutation_runner(task_id, image, gr.staging)
             # 基线证据：部署后、动工前，同一加固面跑一次（F2P 应失败）
             base_run = run_pytest_hardened(task_id, image, targets="tests", timeout=900)
             entry["baseline"] = _counts(base_run)
@@ -157,13 +180,16 @@ def main() -> int:
                     "kind": "governed-rerun",
                     "created": "2026-12-09T00:00:00+08:00",
                     "protocol": {
+                        "harness": harness_version(),
                         "driver": "GovernedRunner(max_repair_rounds=2) + run_pytest_hardened",
                         "exec_backend": "ssh → 本机 Docker dind 容器（LITMUS_VM=litmus-docker）",
                         "model": cfg.model,
                         "workspace": str(CUR) + " / evals/fixtures/minidate",
                         "differs_from_ledger": [
-                            "ledger 的 VM 是 Rocky 虚拟机；本次是本机 dind 容器（同为 Linux + docker，"
-                            "内核/发行版不同）",
+                            (
+                                "ledger 的 VM 是 Rocky 虚拟机；本次是本机 dind 容器（同为 Linux + docker，"
+                                "内核/发行版不同）"
+                            ),
                             "n=1",
                         ],
                     },

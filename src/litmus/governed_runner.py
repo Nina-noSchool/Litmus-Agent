@@ -550,7 +550,13 @@ class GovernedRunner:
         # 幸存者沿证据降级同路径把 pass 降为 unknown。mutation_runner 缺位时
         # 显式留账（scrutiny 事件），不静默跳过——请求与执行要可区分。
         mutation_survivors: list[str] = []
-        if self.scrutiny is not None and self.scrutiny.force_mutation and outcome == "pass" and self.test_mode:
+        # mutagate 式 finish-gate：runner 一旦注入，pass 必须过变异关——
+        # 不再依赖 scrutiny 开关（那会让闸门装了却没人开）。runner 缺位时
+        # 仍显式留账（scrutiny 事件），不静默跳过——请求与执行要可区分。
+        if outcome == "pass" and self.test_mode and (
+            self.mutation_runner is not None
+            or (self.scrutiny is not None and self.scrutiny.force_mutation)
+        ):
             if self.mutation_runner is None:
                 store.append(
                     Event(

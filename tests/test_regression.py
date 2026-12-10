@@ -148,3 +148,32 @@ def test_minidate_001_baseline_is_buggy():
     assert baseline == norm((d / "buggy_core.py").read_bytes())  # 与缺陷版逐字节相同
     assert baseline != norm((d / "fixed_core.py").read_bytes())
     assert b"% 400" not in baseline  # 世纪年规则不得出现在基线里
+
+
+def test_eval_ledgers_record_harness_identity():
+    """账本必须记 (model, harness_version, harness_sha)——Trial by Trace 的教训。
+
+    harness 一改就无法区分数字变化来自模型还是治理层。两个评测脚本都要带，
+    否则复跑对比时有一半的账本没有身份字段。
+    """
+    import importlib.util
+
+    evals = Path(__file__).resolve().parents[1] / "evals"
+
+    def load(name):
+        spec = importlib.util.spec_from_file_location(name, evals / f"{name}.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    rerun = load("rerun-governed-2026-12-09")
+    identity = rerun.harness_version()
+    assert set(identity) == {"package", "git_sha"}
+    assert identity["package"]
+    assert identity["git_sha"] != ""  # unknown 也行，但不能缺字段
+
+    # 脚本源码里 protocol 注入了 harness 字段（不跑脚本，避免花钱）
+    src = (evals / "rerun-governed-2026-12-09.py").read_text(encoding="utf-8")
+    assert '"harness": harness_version()' in src
+    src2 = (evals / "repeat-verify-2026-12-09.py").read_text(encoding="utf-8")
+    assert '"harness": rg.harness_version()' in src2

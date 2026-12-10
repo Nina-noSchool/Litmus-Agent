@@ -211,6 +211,33 @@ def test_pass_path_end_to_end(vm, tmp_path):
     assert not (store / f"{TASK.task_id}.lock").exists()
 
 
+def test_mutation_runner_gates_pass_without_scrutiny_switch(vm, tmp_path):
+    """runner 一注入，pass 就必须过变异关——不再依赖 scrutiny 开关。
+
+    变异存活（测试没抓住行为变化）把 pass 降为 unknown；这是 mutagate
+    的 finish-gate 模式：闸门不能因为没人开开关就成了摆设。
+    """
+    fixture = _make_fixture(tmp_path)
+    staging = tmp_path / "staging"
+    store = tmp_path / "store"
+    gr = GovernedRunner(
+        TASK, fixture, "img:1", ScriptedLLM(_pass_script(staging, fixture)), store,
+        staging=staging,
+        max_repair_rounds=0,  # 只验首轮：unknown 立即烧尽预算进 ROLLBACK，不给修补轮
+        mutation_runner=lambda _sources: True,  # 恒存活 = 测试空洞
+    )
+    gr.run(TASK.issue_text)
+
+    # 闸门 verdict 仍是 pass，reported 是被变异降级后的 outcome（unknown）
+    events = StateStore(store).replay(TASK.task_id)
+    runs = [e for e in events if e.action == "run_tests" and e.phase == "committed"]
+    assert runs and runs[-1].payload["reported"] == "unknown"
+    assert runs[-1].payload["verdict"] == "pass"  # 原始闸门判定保留可审计
+    assert runs[-1].payload["mutation_survivors"] > 0
+    spot = [e for e in events if e.action == "mutation_spot_check"]
+    assert spot and spot[-1].payload["survivors"]  # 留账：抓到什么变异体
+
+
 def test_rollback_path_with_byte_exact_proof(vm, tmp_path):
     fixture = _make_fixture(tmp_path)
     staging = tmp_path / "staging"
