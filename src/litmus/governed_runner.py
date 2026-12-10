@@ -350,6 +350,12 @@ class GovernedRunner:
         self.exam = exam
         self._exam_text = ""  # 过关考卷全文（每轮 VERIFY 前重推 VM，reset 会清）
         self._exam_failed = False  # 出卷耗尽后置位：后续轮不再重试，直接 unknown
+        # 现役标尺（F2P）：任务自带就用任务自带的，出卷成功则由考卷的骨架红覆盖。
+        # 必须存 runner 实例上、绝不写回 self.task——task 是调用方共用的对象
+        # （重复实验里同一 task 喂给多个 runner），回写会让下一轮把"上一轮考卷
+        # 的用例名"当成本轮标尺：考卷没重造（fail_to_pass 已非空 → 跳过出卷缝），
+        # 用例文件也不存在（新工作区未出卷），pytest 直接 usage error(4) 零收集
+        self._f2p: list[str] = list(getattr(task, "fail_to_pass", None) or [])
         # 出卷成功回调：组装根用它把考卷回填进 mutation_runner 的 exam_files
         # （可变 dict 引用）——否则 vibe 任务的 finish-gate 变异工作区没有考卷，
         # 空测试集会被误判成"变异全被杀"，闸门形同虚设
@@ -526,7 +532,7 @@ class GovernedRunner:
         if (
             self.exam is not None
             and self.test_mode
-            and not self.task.fail_to_pass
+            and not self._f2p
             and not self._exam_failed
         ):
             self._make_exam(n)
@@ -571,7 +577,7 @@ class GovernedRunner:
         elif self.test_mode:
             verdict = Verifier().verify(
                 run,
-                self.task.fail_to_pass,
+                self._f2p,
                 self.task.pass_to_pass,
                 anti_cheat=scan,
                 known_failures=set(self.task.known_failures) or None,
@@ -671,12 +677,18 @@ class GovernedRunner:
 
     # ---- 出卷（vibe coding 标尺现场制造）----
 
+    @property
+    def active_f2p(self) -> list[str]:
+        """本轮现役标尺（任务自带或被考卷覆盖）。调用方只读，不得写回 self.task。"""
+        return list(self._f2p)
+
     def _make_exam(self, round_no: int) -> None:
         """标尺缺位 → ExamOracle 现场造考卷，过关注入 F2P，耗尽如实留账。
 
         注入的 fail_to_pass 来自"骨架红"验收（考卷在未实现功能上的失败集）
         ——天然的 F2P 语义：骨架上必红、实现后必须绿。考卷全文只存 VM 侧
-        （self._exam_text → put_exam_file），绝不写进 staging。
+        （self._exam_text → put_exam_file），绝不写进 staging。标尺落在
+        runner 实例字段 active_f2p 上，不回写共用的 task 对象（见 __init__）。
         """
         store = StateStore(self.store_dir)
         outcome = self.exam.make()
@@ -698,8 +710,7 @@ class GovernedRunner:
         )
         if outcome.ok:
             self._exam_text = outcome.exam_text
-            self.task.fail_to_pass = outcome.fail_to_pass
-            self.task.test_patch = "exam:generated"
+            self._f2p = list(outcome.fail_to_pass)
             if self.on_exam_ready:
                 self.on_exam_ready(outcome.exam_text)
         else:
@@ -715,7 +726,7 @@ class GovernedRunner:
         """
         _sync_world(self._fixture, self.staging, self.vm_dir)
         run = self._hardened_run()
-        verdict = Verifier().verify(run, self.task.fail_to_pass, self.task.pass_to_pass)
+        verdict = Verifier().verify(run, self._f2p, self.task.pass_to_pass)
         StateStore(self.store_dir).append(
             Event(
                 task_id=self.task_id,

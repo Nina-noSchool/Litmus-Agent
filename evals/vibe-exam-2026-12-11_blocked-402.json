@@ -1,0 +1,47 @@
+{
+ "kind": "vibe-exam",
+ "created": "2026-12-11T02:03:06+08:00",
+ "protocol": {
+  "harness": {
+   "package": "0.1.0",
+   "git_sha": "8ce1738eacfc40aed23b7e10e6b77e112faad260"
+  },
+  "purpose": "vibe coding 出卷首验：ExamOracle 三道验收 + 三态流水线端到端",
+  "driver": "GovernedRunner(exam=ExamOracle) + make_mutation_runner(exam_files)",
+  "exec_backend": "ssh → 本机 Docker dind 容器（LITMUS_VM=litmus-docker）",
+  "model": "deepseek-flash",
+  "repeat_per_task": 2,
+  "image": "repo-t62-assembly"
+ },
+ "runs": [
+  {
+   "task_id": "vibe-slug-001",
+   "rep": 1,
+   "store": "C:\\Users\\ZZCSTU~1\\AppData\\Local\\Temp\\litmus-vibe-vibe-slug-001-7tknuxzu",
+   "error": "APIStatusError: Error code: 402 - {'error': {'message': 'Insufficient Balance (request_id: 01e61648-1665-46ab-88c2-dcf23963d99d)', 'type': 'insufficient_balance_error', 'param': None, 'code': 'insufficient_balance_error'}}",
+   "wall_seconds": 285.0,
+   "prompt_tokens": 266447,
+   "completion_tokens": 59175,
+   "cache_hit_tokens": 242432,
+   "cost_usd": 0.0398
+  },
+  {
+   "task_id": "vibe-slug-001",
+   "rep": 2,
+   "store": "C:\\Users\\ZZCSTU~1\\AppData\\Local\\Temp\\litmus-vibe-vibe-slug-001-_eiys6uj",
+   "error": "APIStatusError: Error code: 402 - {'error': {'message': 'Insufficient Balance (request_id: 1357ff54-88c9-4152-aa96-8b223b4d9013)', 'type': 'insufficient_balance_error', 'param': None, 'code': 'insufficient_balance_error'}}",
+   "wall_seconds": 1.1,
+   "prompt_tokens": 0,
+   "completion_tokens": 0,
+   "cache_hit_tokens": 0,
+   "cost_usd": 0.0
+  }
+ ],
+ "totals": {
+  "runs": 2,
+  "pass": 0,
+  "fail": 0,
+  "error": 2,
+  "cost_usd": 0.0398
+ }
+}

@@ -44,8 +44,17 @@ _SNAPSHOT_TEMPLATE = (
 # 永远在，修复路径被自己堵死（实证：tblib/validators-002 第 2 轮已还原保护面，
 # 仍被累积 diff 判死到预算耗尽）。
 # 用暂存区而不是 HEAD：commit 失败也不能让差分静默变空（防线叠一层）。
+# 考卷（exam.EXAM_PATH）不是 agent 产物：它只存在于 VM（agent 不可见是设计
+# 使然），每轮 VERIFY 前由组装根重推——必须排除在净差分外。不排除时
+# `git add -A` 会把这份未跟踪的标尺收进暂存区，净差分里出现
+# `+++ b/tests/test_exam.py`：污染关把它读成「agent 改了测试」→
+# "diff touches protected surface"，同时考卷断言里的 pytest 字样打满
+# test-aware flags。实证 vibe-slug-001：出卷三道验收全过（骨架红 25、
+# 实现绿 25、变异体被杀），25 条考卷全绿，裁决仍是 anti-cheat fail，
+# 模型无从修复（agent 世界里根本没有这个文件）。
 _NET_DIFF_TEMPLATE = (
-    "cd __DIR__ && git add -A -- . ':(exclude)patches' && git diff --cached --binary __BASE__"
+    "cd __DIR__ && git add -A -- . ':(exclude)patches'__EXAM_EXCLUDE__ && "
+    "git diff --cached --binary __BASE__"
 )
 # 每轮重建：把 VM 工作区退回任务基线，再由 _sync_world 铺上 staging 现状。
 # 不做这步时"agent 还原了某文件"传不到 VM——_world_diff 只报相对夹具的差异，
@@ -88,9 +97,20 @@ def reset_worktree(vm_dir: str, base_commit: str) -> None:
         raise RuntimeError("worktree reset failed: " + (err or out)[:300])
 
 
+def _exam_exclude_spec() -> str:
+    """考卷路径的 pathspec 排除项（局部导入避开 transactions→exam 的模块环）。"""
+    from .exam import EXAM_PATH
+
+    return f" ':(exclude){EXAM_PATH}'"
+
+
 # net_diff: 当前 HEAD 相对任务基线的净差分（判"现在的产物"，不判"过程"）
 def net_diff(vm_dir: str, base_commit: str) -> str:
-    code, out, err = exec_vm(_NET_DIFF_TEMPLATE.replace("__DIR__", vm_dir).replace("__BASE__", base_commit))
+    code, out, err = exec_vm(
+        _NET_DIFF_TEMPLATE.replace("__DIR__", vm_dir)
+        .replace("__EXAM_EXCLUDE__", _exam_exclude_spec())
+        .replace("__BASE__", base_commit)
+    )
     if code != 0:
         raise RuntimeError("net diff failed: " + (err or out)[:300])
     return out

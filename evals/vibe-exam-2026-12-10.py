@@ -65,11 +65,15 @@ def main() -> int:
     runs: list[dict] = []
     total = 0.0
     for task_id in TARGETS:
-        task = by_id[task_id]
+        base_task = by_id[task_id]
         for rep in range(REPEAT):
             if total >= MAX_TOTAL_COST:
                 print(f"[budget] cap ${MAX_TOTAL_COST} reached — stop")
                 return 0
+            # 每个任务次一份独立 task 快照：task 是注册表里的共用对象，
+            # 上一轮的出卷结果若留在它身上，本轮就会跳过出卷缝、拿上一轮
+            # 的用例名当标尺（pytest usage error 4 → unknown → 白烧预算）
+            task = base_task.model_copy(deep=True)
             store = Path(tempfile.mkdtemp(prefix=f"litmus-vibe-{task_id}-"))
             before = (
                 llm.total_prompt_tokens,
@@ -106,7 +110,7 @@ def main() -> int:
                     {
                         "gate_verdict": verdict.outcome if verdict else "no-verdict",
                         "gate_rule": verdict.rule if verdict else None,
-                        "fail_to_pass_after": task.fail_to_pass,
+                        "fail_to_pass_after": gr.active_f2p,
                         "tool_rounds": rounds,
                         "tool_calls": calls,
                         "final_run": rg._counts(gr.last_run),

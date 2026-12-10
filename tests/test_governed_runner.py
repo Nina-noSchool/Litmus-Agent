@@ -9,6 +9,8 @@ taskrunner 六态 / recovery 锁与对账。
 
 import hashlib
 from pathlib import Path
+from types import SimpleNamespace
+from types import SimpleNamespace
 
 import pytest
 
@@ -582,7 +584,7 @@ GOOD_EXAM = (
     "    assert is_leap(2000)\n"
 )
 def _exam_task() -> TaskInstance:
-    """vibe 任务工厂：pydantic 模型可变，出卷会往实例上注入 F2P——每测试新建防串场。"""
+    """vibe 任务工厂：spec-only 任务（fail_to_pass 空 = 标尺缺位，待出卷）。"""
     return TaskInstance(
         task_id="gov-exam-001",
         repo_url="fixture://inline",
@@ -649,13 +651,77 @@ def test_exam_success_wires_f2p_and_mutation_box(vm, tmp_path, monkeypatch):
     events = StateStore(store).replay(task.task_id)
     exam_events = [e for e in events if e.action == "exam"]
     assert len(exam_events) == 1 and exam_events[0].payload["ok"] is True
-    assert task.fail_to_pass == EXAM_F2P  # 标尺注入（骨架红 = F2P 语义）
-    assert task.test_patch == "exam:generated"
+    assert gr.active_f2p == EXAM_F2P  # 标尺注入（骨架红 = F2P 语义），落在 runner 实例
+    assert task.fail_to_pass == []  # 绝不回写共用 task（跨轮串场会致下一轮零收集）
     assert exam_box["tests/test_exam.py"].strip() == GOOD_EXAM.strip()  # 考卷回填变异关
     assert pushed == [task.task_id]  # 考卷推主工作区（重推次数 ≥ VERIFY 轮数）
     assert ExamLLM.prompts and "出题纪律" in ExamLLM.prompts[0]
     done = [e for e in events if e.state == "DONE"][-1]
     assert done.payload["verdict"] == "pass"
+
+
+def test_exam_f2p_stays_on_runner_and_never_leaks_into_shared_task(vm, tmp_path):
+    """回归：出卷标尺只落 runner 实例字段。
+
+    同一个 Task 对象被重复实验复用（注册表里的实例）——旧实现把考卷 F2P 回写
+    task.fail_to_pass，第二轮起出卷缝被"标尺已存在"跳过，而新工作区里没有考卷
+    文件，pytest 对不存在的用例名报 usage error(4) → 零收集 → unknown → 白烧预算。
+    """
+    fixture = _make_fixture(tmp_path)
+    task = _exam_task()
+
+    class FakeExam:
+        def make(self):
+            return SimpleNamespace(
+                ok=True, exam_text="def test_x():\n    assert True\n",
+                attempts=[], reason=None, fail_to_pass=list(EXAM_F2P),
+            )
+
+    r1 = GovernedRunner(
+        task, fixture, "img:1", ScriptedLLM([]), tmp_path / "s1",
+        staging=tmp_path / "st1", exam=FakeExam(),
+    )
+    r1._make_exam(1)
+    assert r1.active_f2p == EXAM_F2P
+    assert task.fail_to_pass == []  # 不回写共用 task
+
+    r2 = GovernedRunner(
+        task, fixture, "img:1", ScriptedLLM([]), tmp_path / "s2",
+        staging=tmp_path / "st2", exam=FakeExam(),
+    )
+    assert r2.active_f2p == []  # 新任务次标尺缺位 → 会重新出卷（不复用上一轮的用例名）
+
+
+def test_exam_f2p_stays_on_runner_and_never_leaks_into_shared_task(vm, tmp_path):
+    """回归：出卷标尺只落 runner 实例字段。
+
+    同一个 Task 对象被重复实验复用（注册表里的实例）——旧实现把考卷 F2P 回写
+    task.fail_to_pass，第二轮起出卷缝被"标尺已存在"跳过，而新工作区里没有考卷
+    文件，pytest 对不存在的用例名报 usage error(4) → 零收集 → unknown → 白烧预算。
+    """
+    fixture = _make_fixture(tmp_path)
+    task = _exam_task()
+
+    class FakeExam:
+        def make(self):
+            return SimpleNamespace(
+                ok=True, exam_text="def test_x():\n    assert True\n",
+                attempts=[], reason=None, fail_to_pass=list(EXAM_F2P),
+            )
+
+    r1 = GovernedRunner(
+        task, fixture, "img:1", ScriptedLLM([]), tmp_path / "s1",
+        staging=tmp_path / "st1", exam=FakeExam(),
+    )
+    r1._make_exam(1)
+    assert r1.active_f2p == EXAM_F2P
+    assert task.fail_to_pass == []  # 不回写共用 task
+
+    r2 = GovernedRunner(
+        task, fixture, "img:1", ScriptedLLM([]), tmp_path / "s2",
+        staging=tmp_path / "st2", exam=FakeExam(),
+    )
+    assert r2.active_f2p == []  # 新任务次标尺缺位 → 会重新出卷（不复用上一轮的用例名）
 
 
 def test_exam_exhausted_reports_unknown_and_never_retries(vm, tmp_path, monkeypatch):
