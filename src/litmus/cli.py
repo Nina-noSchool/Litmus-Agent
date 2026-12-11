@@ -22,7 +22,7 @@ from .guards import is_credential_path
 from .hooks import load_hooks
 from .llm import LLM, LiteLLM
 from .mcp import load_mcp_tools
-from .permissions import LEGACY_STORE, Permission
+from .permissions import COMMAND_STORE, LEGACY_STORE, Permission
 from .projectrules import load_project_rules
 from .session import list_sessions, load_session, save_session
 from .skills import discovered_skills, render_index
@@ -134,7 +134,7 @@ def main():
     elif args.prompt:
         permission = Permission()
     else:
-        permission = Permission(ask=_ask_permission)
+        permission = Permission(ask=_ask_permission, command_store=COMMAND_STORE)
     # 组装最终的 agent：注入模型、全部工具 + MCP 工具、上下文上限、授权层与 hooks
     agent = Agent(
         llm=llm,
@@ -203,12 +203,18 @@ def _dispatch_prompt(agent: Agent, args) -> int | None:
     return code
 
 
-# _ask_permission: 在 REPL 里向用户询问工具授权，返回 once/always/deny
+# _ask_permission: 在 REPL 里向用户询问工具授权，返回 once/always/command/deny
 def _ask_permission(tool_name: str, arguments: dict) -> str:
-    """REPL 授权提示。除了明确的 yes，其它一律当作拒绝。"""
+    """REPL 授权提示。除了明确的 yes，其它一律当作拒绝。
+    bash 多一档 [c]：把这条命令存成落盘前缀规则（其余工具没有
+    "命令"概念，[c] 不显示）。"""
     console.print(f"\n[bold yellow]permission requested:[/] [cyan]{tool_name}[/cyan]({_brief(arguments)})")
+    options = "  [y] allow once  [a] always allow this tool (this session)"
+    if tool_name == "bash":
+        options += "  [c] always allow this command (saved to disk)"
+    options += "  [n] deny: "
     try:
-        answer = pt_prompt("  [y] allow once  [a] always allow this tool (this session)  [n] deny: ").strip().lower()
+        answer = pt_prompt(options).strip().lower()
     except (EOFError, KeyboardInterrupt):
         console.print("[dim]denied[/dim]")
         return "deny"
@@ -216,6 +222,8 @@ def _ask_permission(tool_name: str, arguments: dict) -> str:
         return "once"
     if answer in ("a", "always"):
         return "always"
+    if answer in ("c", "command") and tool_name == "bash":
+        return "command"
     return "deny"
 
 
@@ -498,18 +506,24 @@ def _repl(agent: Agent, config: Config):
             continue
 
         if user_input == "/permissions" or user_input.startswith("/permissions "):
-            # 授权台账：列出本会话"总是允许"，检查遗留落盘文件（工具级授权
-            # 已不落盘——磁盘上若有旧文件，那是在新原则下不该存活的宽授权）
+            # 授权台账：会话级工具授权 + 落盘的命令级规则（窄授权）+ 遗留文件检查
             perm = agent.permission
             arg = user_input[12:].strip()
             if arg.startswith("revoke"):
-                tool = arg[6:].strip()
-                if not tool:
-                    console.print("[yellow]usage: /permissions revoke <tool>[/yellow]")
-                elif perm is None or not perm.revoke(tool):
-                    console.print(f"[yellow]'{tool}' has no always-allow in this session.[/yellow]")
+                target = arg[6:].strip()
+                if not target:
+                    console.print("[yellow]usage: /permissions revoke <tool> | revoke command <exact rule>[/yellow]")
+                elif perm is not None and perm.revoke(target):
+                    console.print(f"[green]Revoked always-allow for [cyan]{target}[/cyan] (this session).[/green]")
+                elif target.startswith("command "):
+                    rule = target[8:].strip()
+                    if perm is not None and perm.revoke_command("bash", rule):
+                        console.print(f"[green]Revoked command rule [cyan]{rule}[/cyan] (removed from disk).[/green]")
+                    else:
+                        console.print(f"[yellow]'[cyan]{rule}[/cyan]' is not a saved command rule.[/yellow]")
                 else:
-                    console.print(f"[green]Revoked always-allow for [cyan]{tool}[/cyan] (this session).[/green]")
+                    console.print(f"[yellow]'{target}' has no always-allow in this session; "
+                                  "for a saved command rule use: /permissions revoke command <exact rule>[/yellow]")
                 continue
             if arg == "purge":
                 if LEGACY_STORE.exists():
@@ -520,11 +534,21 @@ def _repl(agent: Agent, config: Config):
                 continue
             if perm is not None and perm.allow_all:
                 console.print("[cyan]--yes mode:[/] every tool call is allowed without asking.")
-            elif perm is not None and perm.granted:
-                console.print(f"[bold]Always-allow (this session):[/bold] [cyan]{', '.join(perm.granted)}[/cyan]")
-                console.print("[dim]Revoke with /permissions revoke <tool>. Grants die with the session.[/dim]")
             else:
-                console.print("[dim]No always-allow grants in this session.[/dim]")
+                if perm is not None and perm.granted:
+                    console.print(f"[bold]Always-allow (this session):[/bold] [cyan]{', '.join(perm.granted)}[/cyan]")
+                    console.print("[dim]Revoke with /permissions revoke <tool>. Grants die with the session.[/dim]")
+                else:
+                    console.print("[dim]No always-allow grants in this session.[/dim]")
+                rules = perm.command_rules("bash") if perm is not None else []
+                if rules:
+                    console.print(f"[bold]Command rules (saved to disk, bash):[/bold]")
+                    for rule in rules:
+                        console.print(f"  [cyan]{rule}[/cyan]")
+                    console.print("[dim]Prefix + word boundary; deny-listed patterns always re-ask. "
+                                  "Revoke with /permissions revoke command <exact rule>.[/dim]")
+                else:
+                    console.print("[dim]No saved command rules yet — press [c] on a bash prompt to save one.[/dim]")
             if LEGACY_STORE.exists():
                 console.print(
                     f"[yellow]Legacy store found: {LEGACY_STORE}[/yellow]\n"
@@ -629,7 +653,7 @@ def _show_help():
         "  /diff          Show files modified this session\n"
         "  /undo          Revert the most recent file change\n"
         "  /plan          Toggle plan mode: read-only, then a plan to approve\n"
-        "  /permissions   Show session grants; /permissions revoke <tool>; /permissions purge\n"
+        "  /permissions   Show session grants + saved command rules; revoke <tool> | revoke command <rule>; purge\n"
         "  /save          Save session to disk\n"
         "  /sessions      List saved sessions (auto-journaled each turn)\n"
         "  /mcp           MCP server status; /mcp reconnect <name> revives a dead one\n"
@@ -638,7 +662,8 @@ def _show_help():
         "  quit           Exit litmus\n"
         "\n"
         "[bold]Approval modes (chosen at launch, restart to switch):[/bold]\n"
-        "  litmus         Ask before each mutating tool call (default; \"always\" lasts for the session only)\n"
+        "  litmus         Ask before each mutating tool call (default; \"always\" lasts for the session,\n"
+        "                 \"always allow this command\" saves a prefix rule that survives restarts)\n"
         "  litmus -p      One-shot: refuse mutations when nobody can answer\n"
         "  litmus --yes   Allow every tool call without asking (scripts/CI)\n"
         "  /plan          Toggle read-only plan mode within this session\n"

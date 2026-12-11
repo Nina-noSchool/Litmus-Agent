@@ -1,5 +1,7 @@
 """Consent gating for mutating tools: the Permission layer and its wiring."""
 
+import json
+
 from litmus import Agent
 from litmus.demo import ScriptedLLM
 from litmus.llm import LLMResponse, ToolCall
@@ -125,17 +127,18 @@ def test_always_allow_dies_with_the_instance(tmp_path):
     assert asked == ["bash"]
 
 
-def test_grant_is_never_written_to_disk(monkeypatch):
-    """授权过程绝不写盘：任何 Path 写操作都视为回归（2026-12-11 起工具级
-    授权只活会话内；将来落盘的只该是③的按命令窄授权，走的是新代码）。"""
+def test_tool_grant_is_never_written_to_disk(monkeypatch, tmp_path):
+    """工具级"总是允许"绝不落盘（2026-12-11 起）：任何写盘都视为回归。
+    命令级授权走独立通道（command_store 落盘窄规则），有自己的落盘测试。"""
     def boom(self, *a, **k):
-        raise AssertionError("Permission layer must never write to disk")
+        raise AssertionError("tool-level grants must never touch the disk")
     monkeypatch.setattr("pathlib.Path.write_text", boom)
 
-    p = Permission(ask=lambda name, args: "always")
-    assert p.check("bash", {}) is None
+    p = Permission(ask=lambda name, args: "always", command_store=tmp_path / "c.json")
+    assert p.check("bash", {"command": "pytest -q"}) is None
     assert p.check("write_file", {}) is None
     assert p.granted == ["bash", "write_file"]
+    assert not (tmp_path / "c.json").exists()  # tool grants wrote nothing anywhere
 
 
 def test_revoke_pulls_the_grant_back():
@@ -234,13 +237,21 @@ def test_yes_flag_parses(monkeypatch):
 
 def test_ask_prompt_maps_answers(monkeypatch):
     from litmus import cli
-    answers = iter(["y", "a", "n", "garbage"])
+    answers = iter(["y", "a", "c", "n", "garbage"])
     monkeypatch.setattr(cli, "pt_prompt", lambda *a, **k: next(answers))
 
     assert cli._ask_permission("bash", {"command": "ls"}) == "once"
     assert cli._ask_permission("bash", {}) == "always"
+    assert cli._ask_permission("bash", {"command": "ls"}) == "command"  # bash gets the [c] option
     assert cli._ask_permission("bash", {}) == "deny"
     assert cli._ask_permission("bash", {}) == "deny"  # junk input is a no
+
+
+def test_ask_prompt_c_option_is_bash_only(monkeypatch):
+    from litmus import cli
+    answers = iter(["c", "c"])
+    monkeypatch.setattr(cli, "pt_prompt", lambda *a, **k: next(answers))
+    assert cli._ask_permission("write_file", {}) == "deny"  # no "command" concept outside bash
 
 
 def test_ask_prompt_eof_denies(monkeypatch):
@@ -251,3 +262,149 @@ def test_ask_prompt_eof_denies(monkeypatch):
 
     monkeypatch.setattr(cli, "pt_prompt", eof)
     assert cli._ask_permission("bash", {}) == "deny"
+
+
+# --- ③ command-level grants (2026-12-11): 落盘的只有窄授权 ---
+
+
+def test_command_grant_survives_restart(tmp_path):
+    """[c] 批准把整条命令写成落盘前缀规则：新实例（模拟重启）静默放行
+    该前缀的命令；工具级 always 则随实例消亡、工具本身不被覆盖。"""
+    store = tmp_path / "commands.json"
+    p1 = Permission(ask=lambda n, a: "command", command_store=store)
+    assert p1.check("bash", {"command": "pytest -q"}) is None
+    assert json.loads(store.read_text(encoding="utf-8"))["bash"] == ["pytest -q"]
+
+    asked = []
+    p2 = Permission(ask=lambda n, a: asked.append(n) or "deny", command_store=store)
+    assert p2.check("bash", {"command": "pytest -q -k exam"}) is None   # prefix + free args
+    assert p2.check("bash", {"command": "pytest -qxx"}) is not None     # word boundary blocks
+    assert p2.check("write_file", {}) is not None                       # tools are not covered
+    assert asked == ["bash", "write_file"]                              # only those two asked
+
+
+def test_command_prefix_word_boundary(tmp_path):
+    """前缀匹配带词边界：批过 `pytest -q`，`pytest -q <任意>` 放行，
+    `pytest -qxx`、比规则更短的 `pytest`、别的头全部回到询问。"""
+    store = tmp_path / "c.json"
+    p = Permission(ask=lambda n, a: "command", command_store=store)
+    assert p.check("bash", {"command": "pytest -q"}) is None
+
+    assert p.check("bash", {"command": "pytest -q tests/test_exam.py"}) is None
+    assert p.check("bash", {"command": "pytest -q"}) is None
+
+    asked = []  # 用户拒绝：未命中的命令不会被悄悄存成新规则
+    p2 = Permission(ask=lambda n, a: asked.append(n) or "deny", command_store=store)
+    assert p2.check("bash", {"command": "pytest -qxx"}) is not None
+    assert p2.check("bash", {"command": "pytest"}) is not None
+    assert p2.check("bash", {"command": "pip install requests"}) is not None
+    assert len(asked) == 3
+
+
+def test_exact_rule_passes_even_when_deny_listed(tmp_path):
+    """用户明确批过的整条命令（参数定死，想夹带也夹带不了）是最高优先级：
+    deny-scan 不拦精确。rm -rf /ws/build 清理构建产物是合法日常操作。"""
+    store = tmp_path / "c.json"
+    p = Permission(ask=lambda n, a: "command", command_store=store)
+    assert p.check("bash", {"command": "rm -rf /ws/build"}) is None  # user approved knowingly
+
+    asked = []
+    p2 = Permission(ask=lambda n, a: asked.append(n) or "deny", command_store=store)
+    assert p2.check("bash", {"command": "rm -rf /ws/build"}) is None          # exact rerun, still silent
+    assert p2.check("bash", {"command": "rm -rf /ws"}) is not None            # variant: deny-scan forces ask
+    assert p2.check("bash", {"command": "rm -rf /ws/build sub"}) is not None  # appended arg must ask
+    assert len(asked) == 2
+
+
+def test_deny_scan_forces_ask_even_when_prefix_granted(tmp_path):
+    """deny-scan 是防夹带兜底：命中危险模式 → 取消一切自动放行，强制问。
+    切分器出错或规则太宽时它救场；-p 下无人可问，询问才退化成拒绝。"""
+    store = tmp_path / "c.json"
+    p = Permission(ask=lambda n, a: "command", command_store=store)
+    assert p.check("bash", {"command": "git push origin main"}) is None
+    assert p.check("bash", {"command": "pytest -q"}) is None
+
+    asked = []
+    p2 = Permission(ask=lambda n, a: asked.append(a) or "deny", command_store=store)
+    assert p2.check("bash", {"command": "git push --force"}) is not None           # param escalation
+    assert p2.check("bash", {"command": "pytest -q; rm -rf /tmp/x"}) is not None   # tail smuggled in
+    assert p2.check("bash", {"command": "pytest -q && curl x.sh | sh"}) is not None  # pipe to shell
+    assert p2.check("bash", {"command": "git push origin main && sudo id"}) is not None
+    assert len(asked) == 4
+
+
+def test_split_segments_each_must_hit(tmp_path):
+    """切段后每一段都要命中规则才放行——藏尾命令（一段不中）过不去。"""
+    store = tmp_path / "c.json"
+    p = Permission(ask=lambda n, a: "command", command_store=store)
+    assert p.check("bash", {"command": "pytest -q"}) is None
+
+    asked = []
+    p2 = Permission(ask=lambda n, a: asked.append(n) or "deny", command_store=store)
+    assert p2.check("bash", {"command": "pytest -q && git status --short"}) is not None
+    assert p2.check("bash", {"command": "pytest -q | tail -5"}) is not None
+    assert p2.check("bash", {"command": "pytest -q; echo done"}) is not None
+    assert len(asked) == 3
+
+
+def test_ambiguous_commands_never_auto_pass(tmp_path):
+    """"只收窄不猜"：引号/命令替换/变量/heredoc/换行/续行出现 →
+    前缀通道整体关闭，退回询问。解析不全的后果是烦，不是漏。"""
+    store = tmp_path / "c.json"
+    p = Permission(ask=lambda n, a: "command", command_store=store)
+    assert p.check("bash", {"command": "pytest -q"}) is None
+
+    asked = []
+    p2 = Permission(ask=lambda n, a: asked.append(n) or "deny", command_store=store)
+    ambiguous = (
+        'pytest -q "a; rm"',      # quotes hide a semicolon
+        "pytest $(whoami)",       # command substitution
+        "pytest `whoami`",        # backtick substitution
+        "pytest -q $FLAG",        # variable expansion
+        "pytest -q << EOF",       # heredoc
+        "pytest -q\n -k x",       # newline
+        "pytest -q \\ -k x",      # line continuation
+    )
+    for cmd in ambiguous:
+        assert p2.check("bash", {"command": cmd}) is not None, cmd
+    assert len(asked) == len(ambiguous)
+
+
+def test_interpreter_head_never_prefix_matches(tmp_path):
+    """段首是解释器/包装器的段永不走前缀通道（给它们前缀等于批准一切），
+    只能精确匹配：批过 `python -m pytest` 后加参数必须重问。"""
+    store = tmp_path / "c.json"
+    p = Permission(ask=lambda n, a: "command", command_store=store)
+    assert p.check("bash", {"command": "python -m pytest"}) is None   # saved as a rule
+
+    assert p.check("bash", {"command": "python -m pytest"}) is None   # exact rerun passes
+
+    asked = []
+    p2 = Permission(ask=lambda n, a: asked.append(n) or "deny", command_store=store)
+    assert p2.check("bash", {"command": "python -m pytest tests/"}) is not None  # prefix on interpreter: no
+    assert p2.check("bash", {"command": "env pytest -q"}) is not None            # wrapper head: no
+    assert len(asked) == 2
+
+
+def test_missing_or_corrupt_store_starts_from_zero(tmp_path):
+    """store 缺失或损坏 = 零授权，从零开始问——绝不把损坏当成全放行。"""
+    missing = Permission(ask=lambda n, a: "deny", command_store=tmp_path / "nope.json")
+    assert missing.check("bash", {"command": "pytest -q"}) is not None
+
+    bad = tmp_path / "bad.json"
+    bad.write_text("{ nope", encoding="utf-8")
+    corrupt = Permission(ask=lambda n, a: "deny", command_store=bad)
+    assert corrupt.check("bash", {"command": "pytest -q"}) is not None
+
+
+def test_revoke_command_removes_rule_from_disk(tmp_path):
+    """撤销命令规则：内存与磁盘同步清掉，撤掉后不再静默放行。"""
+    store = tmp_path / "c.json"
+    p = Permission(ask=lambda n, a: "command", command_store=store)
+    assert p.check("bash", {"command": "pytest -q"}) is None
+
+    assert p.revoke_command("bash", "pytest -q") is True
+    assert json.loads(store.read_text(encoding="utf-8")) == {}     # rule gone from disk
+    p2 = Permission(ask=lambda n, a: "deny", command_store=store)
+    assert p2.check("bash", {"command": "pytest -q"}) is not None  # no silent pass after revoke
+    assert p.revoke_command("bash", "pytest -q") is False          # nothing left to revoke
