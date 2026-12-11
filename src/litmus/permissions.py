@@ -16,10 +16,13 @@ bash 的裁决链（顺序即安全序）：
 1. 整条命令精确等于某条已批规则 → 放行（参数定死，夹带不了东西，
    连 deny-scan 都不必过——这是"用户知情批准"的最高形式）；
 2. deny-scan 在切分前扫原文，命中危险模式（rm -rf、sudo、curl|sh、
-   git push --force、> /etc/…）→ 取消一切自动放行，强制询问。
-   注意是强制询问不是拒绝：决定权留给看着屏幕的用户，-p 无人可问
-   时询问才退化成拒绝。它防的是"夹带"——切分器可能出错、前缀可能
-   批得太宽，deny-scan 保证危险命令无论怎么改写都过不了静默通道；
+   git push --force、> /etc/…）→ 强制询问。注意是强制询问不是拒绝：
+   决定权留给看着屏幕的用户，-p 无人可问时询问才退化成拒绝。它防的是
+   "夹带"——切分器可能出错、前缀可能批得太宽、工具级 always 可能是
+   在无害命令上按下的；deny-scan 保证危险命令无论从哪条自动通道来
+   都过不了静默放行。精确匹配的整条命令除外（参数已定死）。
+   唯一不受管的是 --yes（allow_all）：那是启动时显式选择的全放行，
+   不是静默通道，CI 无人值守的语义必须保留；
 3. 按 && ; | & 切段，每一段都命中前缀规则 → 放行（一段不中全不放）；
 4. 都不中 → 询问。
 段首是解释器/包装器（bash、python、eval、xargs、env、sudo…）的段
@@ -117,7 +120,8 @@ class Permission:
 
     def __init__(self, ask=None, allow_all: bool = False, command_store: Path | None = None):
         # ask(工具名, 参数) -> "once" | "always" | "command" | "deny"
-        # command_store=None 时命令批准只进内存（库嵌入场景可传 None）。
+        # command_store=None → 用默认 COMMAND_STORE（仍读盘）。
+        # 要在纯内存里跑（无盘可写的库嵌入场景）必须显式传一个临时路径。
         self.ask = ask
         self.allow_all = allow_all
         self._always: set[str] = set()
@@ -176,8 +180,16 @@ class Permission:
     def check(self, tool_name: str, arguments: dict) -> str | None:
         """裁决一次调用。None 表示放行；返回字符串即拒绝理由，
         模型会把它当作工具结果收到。"""
-        if tool_name in self.READ_ONLY or self.allow_all or tool_name in self._always:
+        if tool_name in self.READ_ONLY or self.allow_all:
             return None
+        # 工具级 always 不能越过 deny-scan：用户按 always 时看到的是当时
+        # 那条无害命令，不是给整门 shell 语言里的 rm -rf 开的通行证。
+        # 危险命令命中后退回询问（决定权仍在用户）；-p 无人可问时下面
+        # 的 ask is None 分支自然把它变成拒绝。
+        if tool_name in self._always:
+            command = ((arguments or {}).get("command") or "") if tool_name == "bash" else ""
+            if not command.strip() or not _deny_scan(command):
+                return None
         if self._command_granted(tool_name, arguments):
             return None
         if self.ask is None:

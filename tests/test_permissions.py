@@ -408,3 +408,75 @@ def test_revoke_command_removes_rule_from_disk(tmp_path):
     p2 = Permission(ask=lambda n, a: "deny", command_store=store)
     assert p2.check("bash", {"command": "pytest -q"}) is not None  # no silent pass after revoke
     assert p.revoke_command("bash", "pytest -q") is False          # nothing left to revoke
+
+
+def test_always_bash_still_passes_benign_commands(tmp_path):
+    """缺口修复不许把 always 整体废掉：无害命令仍静默放行，
+    否则功能形同虚设（用户第三天就会关掉）。"""
+    store = tmp_path / "c.json"
+    p = Permission(ask=lambda n, a: "always", command_store=store)
+    assert p.check("bash", {"command": "pytest -q"}) is None
+    assert p.check("bash", {"command": "pytest -q -k exam"}) is None
+    assert p.check("bash", {"command": "git status --short"}) is None
+
+
+def test_yes_still_bypasses_deny_scan(tmp_path):
+    """--yes 是启动时显式选择的全放行，不是静默通道——CI 无人值守
+    的语义必须保留；deny-scan 前置不许顺手改掉它。"""
+    p = Permission(allow_all=True, command_store=tmp_path / "c.json")
+    assert p.check("bash", {"command": "sudo rm -rf /"}) is None
+    assert p.check("bash", {"command": "rm -rf /"}) is None
+
+
+def test_exact_rule_still_bypasses_deny_scan_even_with_always(tmp_path):
+    """精确规则（参数定死的整条命令）是最高形式的知情批准，
+    即使命中 deny-scan 也不该被工具级 always 的新检查误伤。"""
+    store = tmp_path / "c.json"
+    p = Permission(ask=lambda n, a: "command", command_store=store)
+    assert p.check("bash", {"command": "rm -rf /ws/build"}) is None
+    q = Permission(ask=lambda n, a: "always", command_store=store)
+    q.check("bash", {"command": "ls"})  # tool-level always on top of the exact rule
+    assert q.check("bash", {"command": "rm -rf /ws/build"}) is None
+
+
+def test_always_bash_cannot_bypass_deny_scan(tmp_path):
+    """回归（2026-12-11 实测缺口）：工具级 always 批准 bash 后，危险命令
+    仍必须回到用户眼前——按 always 时看到的是当时那条无害命令，不是
+    给整门 shell 语言里 rm -rf 开的通行证。拒绝文案是模型可见的，
+    所以这里断言"非 None"即可，不锁具体措辞。"""
+    store = tmp_path / "c.json"
+    answers = iter(["always", "deny", "deny", "deny"])
+    p = Permission(ask=lambda n, a: next(answers), command_store=store)
+    assert p.check("bash", {"command": "ls"}) is None          # user pressed always here
+    assert p.check("bash", {"command": "rm -rf /"}) is not None  # ...but not for this
+    assert p.check("bash", {"command": "sudo apt-get update"}) is not None
+    assert p.check("bash", {"command": "git push --force"}) is not None
+
+
+def test_always_bash_still_passes_benign_commands(tmp_path):
+    """缺口修复不许把 always 整体废掉：无害命令仍静默放行，
+    否则功能形同虚设（用户第三天就会关掉）。"""
+    store = tmp_path / "c.json"
+    p = Permission(ask=lambda n, a: "always", command_store=store)
+    assert p.check("bash", {"command": "pytest -q"}) is None
+    assert p.check("bash", {"command": "pytest -q -k exam"}) is None
+    assert p.check("bash", {"command": "git status --short"}) is None
+
+
+def test_yes_still_bypasses_deny_scan(tmp_path):
+    """--yes 是启动时显式选择的全放行，不是静默通道——CI 无人值守
+    的语义必须保留；deny-scan 前置不许顺手改掉它。"""
+    p = Permission(allow_all=True, command_store=tmp_path / "c.json")
+    assert p.check("bash", {"command": "sudo rm -rf /"}) is None
+    assert p.check("bash", {"command": "rm -rf /"}) is None
+
+
+def test_exact_rule_still_bypasses_deny_scan_even_with_always(tmp_path):
+    """精确规则（参数定死的整条命令）是最高形式的知情批准，
+    即使命中 deny-scan 也不该被工具级 always 的新检查误伤。"""
+    store = tmp_path / "c.json"
+    p = Permission(ask=lambda n, a: "command", command_store=store)
+    assert p.check("bash", {"command": "rm -rf /ws/build"}) is None
+    q = Permission(ask=lambda n, a: "always", command_store=store)
+    q.check("bash", {"command": "ls"})  # tool-level always on top of the exact rule
+    assert q.check("bash", {"command": "rm -rf /ws/build"}) is None
