@@ -3,10 +3,11 @@
 工具分两类。只读类（read_file、glob、grep、todo_write，以及只读探索
 子代理 agent——ADR-038 收窄后子代理仅 read/grep/glob，派生即探索）
 模型一开口就跑；变更类（edit_file、write_file、bash）先停下来等一个"是"。
-"总是允许"按工具记住，REPL 会传 persist_path，所以授权还能跨重启
-存活于 ~/.litmus/permissions.json。
-粒度是工具而非命令——因为批准过一个 bash 前缀，
-对下一条命令本来也说明不了什么。
+"总是允许"只活在当前会话——工具级授权落盘已于 2026-12-11 移除：
+存储单位是工具名，持久化一个 `bash` 等于永久放行这门 shell 语言，
+而它的参数恰好是变更类里自由度最大的东西。跨会话只该存"窄授权"，
+这个缝留给将来按命令批准的改造。粒度仍是工具而非命令——批准过
+一个 bash 前缀，对下一条命令本来也说明不了什么。
 这一层只决定"要不要问"，不判断命令本身安不安全。
 
 当没人可问时（-p 一次性模式，或没有回调的库嵌入场景），
@@ -15,15 +16,17 @@
 注意：拒绝文案是模型可见的字符串，改它等于改行为。
 """
 
-import json
 from pathlib import Path
 
-DEFAULT_STORE = Path.home() / ".litmus" / "permissions.json"
+# 旧版工具级授权的落盘位置（2026-12-11 前写入，内容形如 {"always": ["bash"]}）。
+# 现在不再读写——里面的宽授权与"只存窄授权"的原则相抵触。LEGACY_STORE
+# 仅作为遗留文件的位置坐标，供 /permissions 检查与清理。
+LEGACY_STORE = Path.home() / ".litmus" / "permissions.json"
 
 
 class Permission:
     """会话级授权状态。自身不弹提示：CLI 把 `ask` 回调传进来，
-    唯一的 I/O 是那个可选的"总是允许"存储。"""
+    没有任何磁盘 I/O——授权活着不出会话。"""
 
     READ_ONLY = frozenset({
         "read_file", "glob", "grep", "todo_write",
@@ -32,19 +35,12 @@ class Permission:
         "load_skill",  # ADR-040：只读加载 skill 正文，headless / plan 模式均可
     })
 
-    # __init__: 初始化授权回调、白名单与持久化存储
-    def __init__(self, ask=None, allow_all: bool = False, persist_path: Path | None = None):
+    # __init__: 初始化授权回调与白名单
+    def __init__(self, ask=None, allow_all: bool = False):
         # ask(工具名, 参数) -> "once" | "always" | "deny"
         self.ask = ask
         self.allow_all = allow_all
         self._always: set[str] = set()
-        self._persist_path = persist_path
-        if persist_path is not None:
-            try:
-                saved = json.loads(persist_path.read_text(encoding="utf-8"))
-                self._always = {t for t in saved.get("always", []) if isinstance(t, str)}
-            except (OSError, ValueError, AttributeError):
-                pass  # 存储缺失或损坏，只说明还没授予过任何权限
 
     # check: 裁决一次调用，None 放行，字符串为拒绝理由
     def check(self, tool_name: str, arguments: dict) -> str | None:
@@ -61,7 +57,6 @@ class Permission:
         verdict = self.ask(tool_name, arguments)
         if verdict == "always":
             self._always.add(tool_name)
-            self._save()
             return None
         if verdict == "once":
             return None
@@ -70,15 +65,14 @@ class Permission:
             "Do not retry it unchanged; ask what they would prefer instead."
         )
 
-    # _save: 把"总是允许"的工具名写回持久化文件
-    def _save(self) -> None:
-        if self._persist_path is None:
-            return
-        try:
-            self._persist_path.parent.mkdir(parents=True, exist_ok=True)
-            self._persist_path.write_text(
-                json.dumps({"always": sorted(self._always)}, indent=2) + "\n",
-                encoding="utf-8",
-            )
-        except OSError:
-            pass  # 本次会话内该授权依然有效
+    # granted: 本会话已放行的工具名（排序稳定，供 /permissions 展示）
+    @property
+    def granted(self) -> list[str]:
+        return sorted(self._always)
+
+    # revoke: 撤销本会话内对某工具的"总是允许"，返回是否真的撤掉了
+    def revoke(self, tool_name: str) -> bool:
+        if tool_name not in self._always:
+            return False
+        self._always.discard(tool_name)
+        return True

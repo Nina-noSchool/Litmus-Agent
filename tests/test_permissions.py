@@ -109,30 +109,50 @@ def test_allow_all_approves_without_any_callback(tmp_path):
     assert (tmp_path / "a.txt").exists() and (tmp_path / "b.txt").exists()
 
 
-def test_always_allow_persists_across_instances(tmp_path):
-    store = tmp_path / "permissions.json"
-    asked = []
-    first = Permission(ask=lambda name, args: asked.append(name) or "always",
-                       persist_path=store)
-    assert first.check("bash", {}) is None
+def test_always_allow_dies_with_the_instance(tmp_path):
+    """2026-12-11 起"总是允许"只活在本会话：新实例必须重新问。
 
-    second = Permission(persist_path=store)  # a fresh process, nobody to ask
-    assert second.check("bash", {}) is None        # the grant survived
-    assert second.check("edit_file", {}) is not None  # but only that tool
+    旧实现把工具名落盘（批准 bash = 跨重启放行整门 shell 语言），
+    这组断言锁住"授权不出会话"的新语义。"""
+    asked = []
+    first = Permission(ask=lambda name, args: asked.append(name) or "always")
+    assert first.check("bash", {}) is None
+    assert first.granted == ["bash"]
+
+    second = Permission()  # a fresh process, nobody to ask
+    assert second.check("bash", {}) is not None  # the grant did NOT survive
+    assert second.granted == []
     assert asked == ["bash"]
 
 
-def test_corrupt_permissions_store_is_ignored(tmp_path):
-    store = tmp_path / "permissions.json"
-    store.write_text("{ nope", encoding="utf-8")
+def test_grant_is_never_written_to_disk(monkeypatch):
+    """授权过程绝不写盘：任何 Path 写操作都视为回归（2026-12-11 起工具级
+    授权只活会话内；将来落盘的只该是③的按命令窄授权，走的是新代码）。"""
+    def boom(self, *a, **k):
+        raise AssertionError("Permission layer must never write to disk")
+    monkeypatch.setattr("pathlib.Path.write_text", boom)
 
-    assert "non-interactive" in Permission(persist_path=store).check("bash", {})
-
-
-def test_without_persist_path_nothing_is_written(tmp_path):
     p = Permission(ask=lambda name, args: "always")
     assert p.check("bash", {}) is None
-    assert not (tmp_path / "permissions.json").exists()
+    assert p.check("write_file", {}) is None
+    assert p.granted == ["bash", "write_file"]
+
+
+def test_revoke_pulls_the_grant_back():
+    answers = iter(["always", "deny"])  # 首次批准，重问时拒绝
+    p = Permission(ask=lambda name, args: next(answers))
+
+    assert p.check("bash", {}) is None          # granted
+    assert p.granted == ["bash"]
+    assert p.revoke("bash") is True             # pulled back
+    assert p.granted == []
+    assert p.check("bash", {}) is not None      # asks again, user says no
+    assert p.revoke("bash") is False            # nothing left to revoke
+
+
+def test_revoke_unknown_tool_returns_false():
+    p = Permission(ask=lambda name, args: "always")
+    assert p.revoke("bash") is False  # never granted in the first place
 
 
 def test_parallel_calls_each_get_their_own_decision(tmp_path):
