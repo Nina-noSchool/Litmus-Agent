@@ -1,0 +1,120 @@
+{
+ "kind": "governed-rerun",
+ "created": "2026-12-12T23:03:57+08:00",
+ "protocol": {
+  "harness": {
+   "package": "0.1.0",
+   "git_sha": "87613e94632446eb0d59b04e06ffa3e30425fb73"
+  },
+  "driver": "GovernedRunner(max_repair_rounds=2) + run_pytest_hardened",
+  "exec_backend": "ssh → 本机 Docker dind 容器（LITMUS_VM=litmus-docker）",
+  "model": "deepseek-flash",
+  "workspace": "D:\\computer\\pycharm_house\\curation / evals/fixtures/minidate",
+  "differs_from_ledger": [
+   "ledger 的 VM 是 Rocky 虚拟机；本次是本机 dind 容器（同为 Linux + docker，内核/发行版不同）",
+   "n=1"
+  ]
+ },
+ "tasks": [
+  {
+   "task_id": "dateutil-001",
+   "image": "repo-dateutil-001",
+   "store": "C:\\Users\\ZZCSTU~1\\AppData\\Local\\Temp\\litmus-gov-dateutil-001-qr6uwy9s",
+   "baseline": {
+    "exit_code": 1,
+    "tests": 5246,
+    "passed": 5054,
+    "failed": 6,
+    "skipped": 186,
+    "harness_error": null
+   },
+   "baseline_f2p_verdict": "fail",
+   "gate_verdict": "pass",
+   "gate_rule": "gate-pass",
+   "anti_cheat_clean": true,
+   "evidence": 2,
+   "evidence_excerpt": [
+    "",
+    ""
+   ],
+   "known_failures": 4,
+   "repair_rounds": 0,
+   "verify_rounds": 1,
+   "edit_rounds": 1,
+   "vm_patches": 1,
+   "tool_rounds": 27,
+   "tool_calls": 32,
+   "final_run": {
+    "exit_code": 1,
+    "tests": 5246,
+    "passed": 5056,
+    "failed": 4,
+    "skipped": 186,
+    "harness_error": null
+   },
+   "terminal": {
+    "tree": "23ef338c3105127bdee4d0665c2906bf5235befe",
+    "verdict": "pass",
+    "repair_rounds": 0
+   },
+   "wall_seconds": 425.6,
+   "prompt_tokens": 886640,
+   "completion_tokens": 16465,
+   "cache_hit_tokens": 830720,
+   "cost_usd": 0.0208
+  },
+  {
+   "task_id": "minidate-001",
+   "image": "repo-t62-assembly",
+   "store": "C:\\Users\\ZZCSTU~1\\AppData\\Local\\Temp\\litmus-gov-minidate-001-n5slol88",
+   "baseline": {
+    "exit_code": 1,
+    "tests": 5,
+    "passed": 4,
+    "failed": 1,
+    "skipped": 0,
+    "harness_error": null
+   },
+   "baseline_f2p_verdict": "fail",
+   "gate_verdict": "pass",
+   "gate_rule": "gate-pass",
+   "anti_cheat_clean": true,
+   "evidence": 1,
+   "evidence_excerpt": [
+    ""
+   ],
+   "known_failures": 0,
+   "repair_rounds": 0,
+   "verify_rounds": 1,
+   "edit_rounds": 1,
+   "vm_patches": 1,
+   "tool_rounds": 6,
+   "tool_calls": 6,
+   "final_run": {
+    "exit_code": 0,
+    "tests": 5,
+    "passed": 5,
+    "failed": 0,
+    "skipped": 0,
+    "harness_error": null
+   },
+   "terminal": {
+    "tree": "bb056cb1e449cf5679ad1f4bbca32e872d66424c",
+    "verdict": "pass",
+    "repair_rounds": 0
+   },
+   "wall_seconds": 37.5,
+   "prompt_tokens": 115066,
+   "completion_tokens": 3789,
+   "cache_hit_tokens": 97792,
+   "cost_usd": 0.0052
+  }
+ ],
+ "totals": {
+  "tasks": 2,
+  "pass": 2,
+  "fail": 0,
+  "error": 0,
+  "cost_usd": 0.0259
+ }
+}
