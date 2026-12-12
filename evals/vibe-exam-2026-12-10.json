@@ -1,0 +1,223 @@
+{
+ "kind": "vibe-exam",
+ "created": "2026-12-11T20:10:35+08:00",
+ "protocol": {
+  "harness": {
+   "package": "0.1.0",
+   "git_sha": "53302120a27fcf034840c1d6dd3b19bd2f46e95a"
+  },
+  "purpose": "vibe coding 出卷首验：ExamOracle 三道验收 + 三态流水线端到端",
+  "driver": "GovernedRunner(exam=ExamOracle) + make_mutation_runner(exam_files)",
+  "exec_backend": "ssh → 本机 Docker dind 容器（LITMUS_VM=litmus-docker）",
+  "model": "deepseek-flash",
+  "repeat_per_task": 2,
+  "image": "repo-t62-assembly"
+ },
+ "runs": [
+  {
+   "task_id": "vibe-slug-001",
+   "rep": 1,
+   "store": "C:\\Users\\ZZCSTU~1\\AppData\\Local\\Temp\\litmus-vibe-vibe-slug-001-ni7tk7ls",
+   "gate_verdict": "pass",
+   "gate_rule": "gate-pass",
+   "fail_to_pass_after": [
+    "tests/test_exam.py::test_requirement_examples[Hello, World!-hello-world]",
+    "tests/test_exam.py::test_requirement_examples[  a\\tb  -a-b]",
+    "tests/test_exam.py::test_requirement_examples[--!!dev..tools!!---dev-tools]",
+    "tests/test_exam.py::test_requirement_examples[!!!-]",
+    "tests/test_exam.py::test_requirement_examples[-]",
+    "tests/test_exam.py::test_lowercase[ABC-abc]",
+    "tests/test_exam.py::test_lowercase[MiXeD CaSe-mixed-case]",
+    "tests/test_exam.py::test_whitespace_sequences_collapse_to_single_hyphen[a b-a-b]",
+    "tests/test_exam.py::test_whitespace_sequences_collapse_to_single_hyphen[a\\tb-a-b]",
+    "tests/test_exam.py::test_whitespace_sequences_collapse_to_single_hyphen[a\\nb-a-b]",
+    "tests/test_exam.py::test_whitespace_sequences_collapse_to_single_hyphen[a \\t\\n  b-a-b]",
+    "tests/test_exam.py::test_whitespace_sequences_collapse_to_single_hyphen[a   b-a-b]",
+    "tests/test_exam.py::test_non_alphanumeric_runs_become_single_hyphen[a!b-a-b]",
+    "tests/test_exam.py::test_non_alphanumeric_runs_become_single_hyphen[a!!b-a-b]",
+    "tests/test_exam.py::test_non_alphanumeric_runs_become_single_hyphen[a..b-a-b]",
+    "tests/test_exam.py::test_non_alphanumeric_runs_become_single_hyphen[a!@#$b-a-b]",
+    "tests/test_exam.py::test_leading_and_trailing_punctuation_removed",
+    "tests/test_exam.py::test_leading_and_trailing_hyphens_removed",
+    "tests/test_exam.py::test_hyphen_within_slug_is_preserved",
+    "tests/test_exam.py::test_digits_are_preserved",
+    "tests/test_exam.py::test_whitespace_only_returns_empty_string",
+    "tests/test_exam.py::test_punctuation_only_returns_empty_string"
+   ],
+   "tool_rounds": 23,
+   "tool_calls": 37,
+   "final_run": {
+    "exit_code": 0,
+    "tests": 22,
+    "passed": 22,
+    "failed": 0,
+    "skipped": 0,
+    "harness_error": null
+   },
+   "terminal": {
+    "tree": "a3a5de3522676319ce745380301e4e23bdc1e6e0",
+    "verdict": "pass",
+    "repair_rounds": 0
+   },
+   "exam": [
+    {
+     "round": 1,
+     "ok": true,
+     "attempts": [
+      {
+       "attempt": 1,
+       "ok": true,
+       "skeleton_failed": 22,
+       "skeleton_harness_error": null,
+       "impl_exit_code": 0,
+       "impl_harness_error": null,
+       "mutants_tried": 1,
+       "mutants_killed": 1,
+       "kill_detail": [
+        "vibe_slug/slug.py [line 7: regex [^ -> [ (negation dropped)]: killed"
+       ]
+      }
+     ],
+     "reason": null,
+     "fail_to_pass": [
+      "tests/test_exam.py::test_requirement_examples[Hello, World!-hello-world]",
+      "tests/test_exam.py::test_requirement_examples[  a\\tb  -a-b]",
+      "tests/test_exam.py::test_requirement_examples[--!!dev..tools!!---dev-tools]",
+      "tests/test_exam.py::test_requirement_examples[!!!-]",
+      "tests/test_exam.py::test_requirement_examples[-]",
+      "tests/test_exam.py::test_lowercase[ABC-abc]",
+      "tests/test_exam.py::test_lowercase[MiXeD CaSe-mixed-case]",
+      "tests/test_exam.py::test_whitespace_sequences_collapse_to_single_hyphen[a b-a-b]",
+      "tests/test_exam.py::test_whitespace_sequences_collapse_to_single_hyphen[a\\tb-a-b]",
+      "tests/test_exam.py::test_whitespace_sequences_collapse_to_single_hyphen[a\\nb-a-b]",
+      "tests/test_exam.py::test_whitespace_sequences_collapse_to_single_hyphen[a \\t\\n  b-a-b]",
+      "tests/test_exam.py::test_whitespace_sequences_collapse_to_single_hyphen[a   b-a-b]",
+      "tests/test_exam.py::test_non_alphanumeric_runs_become_single_hyphen[a!b-a-b]",
+      "tests/test_exam.py::test_non_alphanumeric_runs_become_single_hyphen[a!!b-a-b]",
+      "tests/test_exam.py::test_non_alphanumeric_runs_become_single_hyphen[a..b-a-b]",
+      "tests/test_exam.py::test_non_alphanumeric_runs_become_single_hyphen[a!@#$b-a-b]",
+      "tests/test_exam.py::test_leading_and_trailing_punctuation_removed",
+      "tests/test_exam.py::test_leading_and_trailing_hyphens_removed",
+      "tests/test_exam.py::test_hyphen_within_slug_is_preserved",
+      "tests/test_exam.py::test_digits_are_preserved",
+      "tests/test_exam.py::test_whitespace_only_returns_empty_string",
+      "tests/test_exam.py::test_punctuation_only_returns_empty_string"
+     ],
+     "exam_bytes": 1732
+    }
+   ],
+   "wall_seconds": 207.1,
+   "prompt_tokens": 583621,
+   "completion_tokens": 32591,
+   "cache_hit_tokens": 537600,
+   "cost_usd": 0.0281
+  },
+  {
+   "task_id": "vibe-slug-001",
+   "rep": 2,
+   "store": "C:\\Users\\ZZCSTU~1\\AppData\\Local\\Temp\\litmus-vibe-vibe-slug-001-tw4xnhsy",
+   "gate_verdict": "pass",
+   "gate_rule": "gate-pass",
+   "fail_to_pass_after": [
+    "tests/test_exam.py::test_slugify_examples[Hello, World!-hello-world]",
+    "tests/test_exam.py::test_slugify_examples[  a\\tb  -a-b]",
+    "tests/test_exam.py::test_slugify_examples[--!!dev..tools!!---dev-tools]",
+    "tests/test_exam.py::test_slugify_examples[!!!-]",
+    "tests/test_exam.py::test_slugify_examples[-]",
+    "tests/test_exam.py::test_slugify_lowercases_text[Hello-hello]",
+    "tests/test_exam.py::test_slugify_lowercases_text[ABC123-abc123]",
+    "tests/test_exam.py::test_slugify_lowercases_text[A1 B2-a1-b2]",
+    "tests/test_exam.py::test_slugify_collapses_whitespace_sequences_to_single_hyphen[a b-a-b]",
+    "tests/test_exam.py::test_slugify_collapses_whitespace_sequences_to_single_hyphen[a    b-a-b]",
+    "tests/test_exam.py::test_slugify_collapses_whitespace_sequences_to_single_hyphen[a\\tb-a-b]",
+    "tests/test_exam.py::test_slugify_collapses_whitespace_sequences_to_single_hyphen[a\\nb-a-b]",
+    "tests/test_exam.py::test_slugify_collapses_whitespace_sequences_to_single_hyphen[a \\t\\n b-a-b]",
+    "tests/test_exam.py::test_slugify_collapses_whitespace_sequences_to_single_hyphen[a\\t\\tb\\n\\nc-a-b-c]",
+    "tests/test_exam.py::test_slugify_strips_leading_and_trailing_hyphens[  a b  -a-b]",
+    "tests/test_exam.py::test_slugify_strips_leading_and_trailing_hyphens[--a-b---a-b]",
+    "tests/test_exam.py::test_slugify_strips_leading_and_trailing_hyphens[  --a-b--  -a-b]",
+    "tests/test_exam.py::test_slugify_strips_leading_and_trailing_hyphens[----]",
+    "tests/test_exam.py::test_slugify_strips_leading_and_trailing_hyphens[ \\t\\n -]",
+    "tests/test_exam.py::test_slugify_removes_non_alphanumeric_non_hyphen_characters[hello!!!-hello]",
+    "tests/test_exam.py::test_slugify_removes_non_alphanumeric_non_hyphen_characters[!!!hello-hello]",
+    "tests/test_exam.py::test_slugify_removes_non_alphanumeric_non_hyphen_characters[a ! b-a-b]",
+    "tests/test_exam.py::test_slugify_preserves_internal_hyphen"
+   ],
+   "tool_rounds": 33,
+   "tool_calls": 33,
+   "final_run": {
+    "exit_code": 0,
+    "tests": 23,
+    "passed": 23,
+    "failed": 0,
+    "skipped": 0,
+    "harness_error": null
+   },
+   "terminal": {
+    "tree": "d3456d1c04b85c680b419b5c0636084b6a384aab",
+    "verdict": "pass",
+    "repair_rounds": 0
+   },
+   "exam": [
+    {
+     "round": 1,
+     "ok": true,
+     "attempts": [
+      {
+       "attempt": 1,
+       "ok": true,
+       "skeleton_failed": 23,
+       "skeleton_harness_error": null,
+       "impl_exit_code": 0,
+       "impl_harness_error": null,
+       "mutants_tried": 1,
+       "mutants_killed": 1,
+       "kill_detail": [
+        "vibe_slug/slug.py [line 8: regex [^ -> [ (negation dropped)]: killed"
+       ]
+      }
+     ],
+     "reason": null,
+     "fail_to_pass": [
+      "tests/test_exam.py::test_slugify_examples[Hello, World!-hello-world]",
+      "tests/test_exam.py::test_slugify_examples[  a\\tb  -a-b]",
+      "tests/test_exam.py::test_slugify_examples[--!!dev..tools!!---dev-tools]",
+      "tests/test_exam.py::test_slugify_examples[!!!-]",
+      "tests/test_exam.py::test_slugify_examples[-]",
+      "tests/test_exam.py::test_slugify_lowercases_text[Hello-hello]",
+      "tests/test_exam.py::test_slugify_lowercases_text[ABC123-abc123]",
+      "tests/test_exam.py::test_slugify_lowercases_text[A1 B2-a1-b2]",
+      "tests/test_exam.py::test_slugify_collapses_whitespace_sequences_to_single_hyphen[a b-a-b]",
+      "tests/test_exam.py::test_slugify_collapses_whitespace_sequences_to_single_hyphen[a    b-a-b]",
+      "tests/test_exam.py::test_slugify_collapses_whitespace_sequences_to_single_hyphen[a\\tb-a-b]",
+      "tests/test_exam.py::test_slugify_collapses_whitespace_sequences_to_single_hyphen[a\\nb-a-b]",
+      "tests/test_exam.py::test_slugify_collapses_whitespace_sequences_to_single_hyphen[a \\t\\n b-a-b]",
+      "tests/test_exam.py::test_slugify_collapses_whitespace_sequences_to_single_hyphen[a\\t\\tb\\n\\nc-a-b-c]",
+      "tests/test_exam.py::test_slugify_strips_leading_and_trailing_hyphens[  a b  -a-b]",
+      "tests/test_exam.py::test_slugify_strips_leading_and_trailing_hyphens[--a-b---a-b]",
+      "tests/test_exam.py::test_slugify_strips_leading_and_trailing_hyphens[  --a-b--  -a-b]",
+      "tests/test_exam.py::test_slugify_strips_leading_and_trailing_hyphens[----]",
+      "tests/test_exam.py::test_slugify_strips_leading_and_trailing_hyphens[ \\t\\n -]",
+      "tests/test_exam.py::test_slugify_removes_non_alphanumeric_non_hyphen_characters[hello!!!-hello]",
+      "tests/test_exam.py::test_slugify_removes_non_alphanumeric_non_hyphen_characters[!!!hello-hello]",
+      "tests/test_exam.py::test_slugify_removes_non_alphanumeric_non_hyphen_characters[a ! b-a-b]",
+      "tests/test_exam.py::test_slugify_preserves_internal_hyphen"
+     ],
+     "exam_bytes": 1614
+    }
+   ],
+   "wall_seconds": 164.2,
+   "prompt_tokens": 545597,
+   "completion_tokens": 27125,
+   "cache_hit_tokens": 516352,
+   "cost_usd": 0.0222
+  }
+ ],
+ "totals": {
+  "runs": 2,
+  "pass": 2,
+  "fail": 0,
+  "error": 0,
+  "cost_usd": 0.0503
+ }
+}

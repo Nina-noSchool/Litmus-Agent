@@ -33,7 +33,7 @@ OUT = HERE / "rerun-governed-2026-12-09.json"
 
 MODEL_LOCK = "deepseek-flash"
 MAX_REPAIR_ROUNDS = 2
-MAX_TOTAL_COST = 0.45  # 兜底闸门：本批复跑预算上限（美元）——设在余额（≈$0.50）之下，宁可干净停也不烧穿
+MAX_TOTAL_COST = 0.30  # 兜底闸门：本批复跑预算上限（美元）——2026-12-12 余额 ¥2.65（≈$0.37），闸设其下，宁可干净停也不撞 402
 
 def harness_version() -> dict[str, str]:
     """账本里的 harness 身份：Trial by Trace 的教训——(model, harness) 才是评测原子单位。

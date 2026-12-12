@@ -158,3 +158,40 @@ def test_eval_drivers_wire_mutation_runner():
             "mutation_runner=make_mutation_runner(" in src
             or "mutation_runner = make_mutation_runner(" in src
         ), name
+
+
+def test_copytree_skips_windows_reserved_names(tmp_path):
+    """回归（2026-12-12 实测）：agent 在 bash/WSL 侧建的 `nul` 文件是合法
+    文件（stderr 重定向进去），但 host Windows 的 copytree 复制它会抛
+    WinError 87——两个任务的变异闸门因此 error 而非 pass/fail。
+
+    现场证据：nul 内容 = "/usr/bin/bash: line 1: cd: too many arguments"。
+    保留名（含带扩展名的 NUL.txt）必须跳过，正常源码必须保留。
+    注意 Windows 上 Path("nul").exists() 恒为 True（打开的是设备），
+    所以用 os.listdir 判断，不用 exists()。
+    """
+    import os
+    import shutil as sh
+
+    root = tmp_path / "work"
+    root.mkdir()
+    (root / "nul").write_text(
+        "/usr/bin/bash: line 1: cd: too many arguments\n", encoding="utf-8"
+    )
+    (root / "NUL.txt").write_text("junk", encoding="utf-8")
+    (root / "src").mkdir()
+    (root / "src" / "a.py").write_text("x = 1\n", encoding="utf-8")
+
+    dst = tmp_path / "out"
+    sh.copytree(root, dst, ignore=mut._copy_ignore)  # 修复前这行抛 WinError 87
+
+    assert sorted(os.listdir(dst)) == ["src"]
+    assert (dst / "src" / "a.py").read_text(encoding="utf-8") == "x = 1\n"
+
+
+def test_windows_reserved_name_set_is_complete():
+    """保留名集合覆盖 con/prn/aux/nul + com1-9 + lpt1-9（22 个）。"""
+    expected = {"con", "prn", "aux", "nul"} | {
+        f"com{i}" for i in range(1, 10)
+    } | {f"lpt{i}" for i in range(1, 10)}
+    assert mut._WINDOWS_RESERVED_STEMS == expected

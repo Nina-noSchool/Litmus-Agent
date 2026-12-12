@@ -27,6 +27,30 @@ from .sandbox import put_dir, run_pytest_hardened
 # 临时工作区的任务号后缀——normalize_task_id 接受的安全字符
 _SUFFIX = "mutation"
 
+# Windows 保留设备名（CON/PRN/AUX/NUL/COM1-9/LPT1-9）。agent 在 bash/WSL 侧
+# 建的这些名字是合法文件（bash 里 `2> nul` 只是写到普通文件），但 host 侧
+# Windows 的 shutil.copytree 复制它们会抛 WinError 87——2026-12-12 两个任务
+# 因此 error（agent 的 stderr 被重定向进 nul，带着 "cd: too many arguments"）。
+# 这些文件与源码无关，变异工作区不需要它们，直接跳过。
+_WINDOWS_RESERVED_STEMS = frozenset(
+    {"con", "prn", "aux", "nul"}
+    | {f"com{i}" for i in range(1, 10)}
+    | {f"lpt{i}" for i in range(1, 10)}
+)
+
+
+def _copy_ignore(directory: str, names: list[str]) -> set[str]:
+    """copytree 的 ignore：跳过 git 缓存与 Windows 保留设备名。
+
+    保留名判定取第一个点之前的部分并小写化——`NUL`、`nul.txt` 都要跳。
+    目录名也要判（同名目录同样复制不了）。
+    """
+    ignored = set(shutil.ignore_patterns(".git", "__pycache__")(directory, names))
+    for name in names:
+        if name.split(".", 1)[0].lower() in _WINDOWS_RESERVED_STEMS:
+            ignored.add(name)
+    return ignored
+
 
 def make_mutation_runner(
     task_id: str,
@@ -60,7 +84,7 @@ def make_mutation_runner(
         tmp = Path(tempfile.mkdtemp(prefix="litmus-mutation-"))
         try:
             # 先把 agent 世界整棵拷进临时目录，再逐个覆盖变异文件
-            shutil.copytree(root, tmp / "work", dirs_exist_ok=True, ignore=shutil.ignore_patterns(".git", "__pycache__"))
+            shutil.copytree(root, tmp / "work", dirs_exist_ok=True, ignore=_copy_ignore)
             for rel, code in (exam_files or {}).items():
                 parts = Path(rel).parts
                 if not parts or any(p in (".", "..") for p in parts):

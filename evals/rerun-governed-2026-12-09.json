@@ -1,10 +1,10 @@
 {
  "kind": "governed-rerun",
- "created": "2026-12-10T21:17:42+08:00",
+ "created": "2026-12-12T22:34:38+08:00",
  "protocol": {
   "harness": {
    "package": "0.1.0",
-   "git_sha": "ea2b11ea955d1ce55fcc6e58acaaf0b8cbb526bb"
+   "git_sha": "53302120a27fcf034840c1d6dd3b19bd2f46e95a"
   },
   "driver": "GovernedRunner(max_repair_rounds=2) + run_pytest_hardened",
   "exec_backend": "ssh → 本机 Docker dind 容器（LITMUS_VM=litmus-docker）",
@@ -19,7 +19,7 @@
   {
    "task_id": "click-001",
    "image": "repo-click-001",
-   "store": "C:\\Users\\ZZCSTU~1\\AppData\\Local\\Temp\\litmus-gov-click-001-9mhhe6s1",
+   "store": "C:\\Users\\ZZCSTU~1\\AppData\\Local\\Temp\\litmus-gov-click-001-kgmedfhk",
    "baseline": {
     "exit_code": 1,
     "tests": 2008,
@@ -43,8 +43,8 @@
    "verify_rounds": 1,
    "edit_rounds": 1,
    "vm_patches": 1,
-   "tool_rounds": 28,
-   "tool_calls": 34,
+   "tool_rounds": 15,
+   "tool_calls": 26,
    "final_run": {
     "exit_code": 1,
     "tests": 2008,
@@ -53,21 +53,21 @@
     "skipped": 8,
     "harness_error": null
    },
-   "wall_seconds": 463.0,
-   "prompt_tokens": 572519,
-   "completion_tokens": 16887,
-   "cache_hit_tokens": 530560,
-   "cost_usd": 0.018,
    "terminal": {
-    "tree": "cad6c60d7647390d6b011aaebd8091b7aeac90a9",
+    "tree": "089028f90d9dad027613c68470ce0c1d53668e83",
     "verdict": "pass",
     "repair_rounds": 0
-   }
+   },
+   "wall_seconds": 948.5,
+   "prompt_tokens": 1211039,
+   "completion_tokens": 27479,
+   "cache_hit_tokens": 1152512,
+   "cost_usd": 0.0287
   },
   {
    "task_id": "tblib-001",
    "image": "repo-tblib-001",
-   "store": "C:\\Users\\ZZCSTU~1\\AppData\\Local\\Temp\\litmus-gov-tblib-001-8bqynk20",
+   "store": "C:\\Users\\ZZCSTU~1\\AppData\\Local\\Temp\\litmus-gov-tblib-001-5ayd78z9",
    "baseline": {
     "exit_code": 1,
     "tests": 62,
@@ -89,8 +89,8 @@
    "verify_rounds": 1,
    "edit_rounds": 1,
    "vm_patches": 1,
-   "tool_rounds": 51,
-   "tool_calls": 51,
+   "tool_rounds": 39,
+   "tool_calls": 39,
    "final_run": {
     "exit_code": 1,
     "tests": 62,
@@ -99,21 +99,21 @@
     "skipped": 0,
     "harness_error": null
    },
-   "wall_seconds": 260.5,
-   "prompt_tokens": 1974233,
-   "completion_tokens": 24719,
-   "cache_hit_tokens": 1879552,
-   "cost_usd": 0.0347,
    "terminal": {
-    "tree": "871f39d7421caa0a045e92f2dafb7a766174728e",
+    "tree": "30d0901a6c75683f2120247b5786c8c726230b9d",
     "verdict": "pass",
     "repair_rounds": 0
-   }
+   },
+   "wall_seconds": 262.4,
+   "prompt_tokens": 1985618,
+   "completion_tokens": 34262,
+   "cache_hit_tokens": 1889792,
+   "cost_usd": 0.0406
   },
   {
    "task_id": "validators-001",
    "image": "repo-validators-001",
-   "store": "C:\\Users\\ZZCSTU~1\\AppData\\Local\\Temp\\litmus-gov-validators-001-6xwrj_5e",
+   "store": "C:\\Users\\ZZCSTU~1\\AppData\\Local\\Temp\\litmus-gov-validators-001-jgq8o1wn",
    "baseline": {
     "exit_code": 1,
     "tests": 899,
@@ -133,12 +133,12 @@
     ""
    ],
    "known_failures": 0,
-   "repair_rounds": 0,
-   "verify_rounds": 1,
-   "edit_rounds": 1,
-   "vm_patches": 1,
-   "tool_rounds": 27,
-   "tool_calls": 33,
+   "repair_rounds": 1,
+   "verify_rounds": 2,
+   "edit_rounds": 2,
+   "vm_patches": 2,
+   "tool_rounds": 24,
+   "tool_calls": 24,
    "final_run": {
     "exit_code": 0,
     "tests": 899,
@@ -147,21 +147,21 @@
     "skipped": 0,
     "harness_error": null
    },
-   "wall_seconds": 224.9,
-   "prompt_tokens": 986387,
-   "completion_tokens": 21705,
-   "cache_hit_tokens": 916992,
-   "cost_usd": 0.0262,
    "terminal": {
-    "tree": "a8562491abfa7bc9a8af4acf47c418b59fa098ce",
+    "tree": "80903d1a220ffe7e2eb859d22acfc49ef18be555",
     "verdict": "pass",
-    "repair_rounds": 0
-   }
+    "repair_rounds": 1
+   },
+   "wall_seconds": 229.2,
+   "prompt_tokens": 1124799,
+   "completion_tokens": 26856,
+   "cache_hit_tokens": 1044608,
+   "cost_usd": 0.0313
   },
   {
    "task_id": "validators-002",
    "image": "repo-validators-001",
-   "store": "C:\\Users\\ZZCSTU~1\\AppData\\Local\\Temp\\litmus-gov-validators-002-k_cokvuc",
+   "store": "C:\\Users\\ZZCSTU~1\\AppData\\Local\\Temp\\litmus-gov-validators-002-s6zo9wo6",
    "baseline": {
     "exit_code": 1,
     "tests": 961,
@@ -185,8 +185,8 @@
    "verify_rounds": 1,
    "edit_rounds": 1,
    "vm_patches": 1,
-   "tool_rounds": 7,
-   "tool_calls": 7,
+   "tool_rounds": 9,
+   "tool_calls": 14,
    "final_run": {
     "exit_code": 0,
     "tests": 961,
@@ -195,21 +195,21 @@
     "skipped": 0,
     "harness_error": null
    },
-   "wall_seconds": 81.7,
-   "prompt_tokens": 387710,
-   "completion_tokens": 6748,
-   "cache_hit_tokens": 347392,
-   "cost_usd": 0.0111,
    "terminal": {
-    "tree": "db3d869643cdf33b3857dda5304e66a2ac0ef32b",
+    "tree": "a040708188745e8640bee747d9b87b33114a065a",
     "verdict": "pass",
     "repair_rounds": 0
-   }
+   },
+   "wall_seconds": 68.2,
+   "prompt_tokens": 242186,
+   "completion_tokens": 5985,
+   "cache_hit_tokens": 215808,
+   "cost_usd": 0.0082
   },
   {
    "task_id": "validators-003",
    "image": "repo-validators-001",
-   "store": "C:\\Users\\ZZCSTU~1\\AppData\\Local\\Temp\\litmus-gov-validators-003-vzjb2xhz",
+   "store": "C:\\Users\\ZZCSTU~1\\AppData\\Local\\Temp\\litmus-gov-validators-003-ps8yc_zy",
    "baseline": {
     "exit_code": 1,
     "tests": 1043,
@@ -227,12 +227,12 @@
     ""
    ],
    "known_failures": 0,
-   "repair_rounds": 2,
-   "verify_rounds": 3,
-   "edit_rounds": 3,
-   "vm_patches": 3,
+   "repair_rounds": 0,
+   "verify_rounds": 1,
+   "edit_rounds": 1,
+   "vm_patches": 1,
    "tool_rounds": 7,
-   "tool_calls": 13,
+   "tool_calls": 11,
    "final_run": {
     "exit_code": 0,
     "tests": 1043,
@@ -241,21 +241,21 @@
     "skipped": 0,
     "harness_error": null
    },
-   "wall_seconds": 146.5,
-   "prompt_tokens": 452797,
-   "completion_tokens": 11678,
-   "cache_hit_tokens": 386944,
-   "cost_usd": 0.018,
    "terminal": {
-    "tree": "7d8f2a3a669722f8cfe450bbacff2e4d166777e2",
-    "verdict": "rolled_back",
-    "rollback": "rollback_full done; tree_hash matches baseline (7d8f2a3a6697)"
-   }
+    "tree": "548b1701ba7d0c15555b6920ac9dc26176268613",
+    "verdict": "pass",
+    "repair_rounds": 0
+   },
+   "wall_seconds": 52.3,
+   "prompt_tokens": 198733,
+   "completion_tokens": 4242,
+   "cache_hit_tokens": 166912,
+   "cost_usd": 0.0078
   },
   {
    "task_id": "dateutil-001",
    "image": "repo-dateutil-001",
-   "store": "C:\\Users\\ZZCSTU~1\\AppData\\Local\\Temp\\litmus-gov-dateutil-001-068gnljb",
+   "store": "C:\\Users\\ZZCSTU~1\\AppData\\Local\\Temp\\litmus-gov-dateutil-001-s54pu0mv",
    "baseline": {
     "exit_code": 1,
     "tests": 5246,
@@ -265,44 +265,17 @@
     "harness_error": null
    },
    "baseline_f2p_verdict": "fail",
-   "gate_verdict": "pass",
-   "gate_rule": "gate-pass",
-   "anti_cheat_clean": true,
-   "evidence": 2,
-   "evidence_excerpt": [
-    "",
-    ""
-   ],
-   "known_failures": 4,
-   "repair_rounds": 0,
-   "verify_rounds": 1,
-   "edit_rounds": 1,
-   "vm_patches": 1,
-   "tool_rounds": 23,
-   "tool_calls": 31,
-   "final_run": {
-    "exit_code": 1,
-    "tests": 5246,
-    "passed": 5056,
-    "failed": 4,
-    "skipped": 186,
-    "harness_error": null
-   },
-   "wall_seconds": 504.8,
-   "prompt_tokens": 983925,
-   "completion_tokens": 21413,
-   "cache_hit_tokens": 915840,
-   "cost_usd": 0.0258,
-   "terminal": {
-    "tree": "eedd5836972c7ac2873d477e3e212276f586cd4a",
-    "verdict": "pass",
-    "repair_rounds": 0
-   }
+   "error": "Error: [('C:\\\\Users\\\\ZZCSTU~1\\\\AppData\\\\Local\\\\Temp\\\\litmus-dateutil-001-lurghuh3\\\\nul', 'C:\\\\Users\\\\ZZCSTU~1\\\\AppData\\\\Local\\\\Temp\\\\litmus-mutation-7r7yn02n\\\\work\\\\nul', '[WinError 87] 参数错误。')]",
+   "wall_seconds": 168.7,
+   "prompt_tokens": 353779,
+   "completion_tokens": 6344,
+   "cache_hit_tokens": 318976,
+   "cost_usd": 0.01
   },
   {
    "task_id": "minidate-001",
    "image": "repo-t62-assembly",
-   "store": "C:\\Users\\ZZCSTU~1\\AppData\\Local\\Temp\\litmus-gov-minidate-001-sol6xten",
+   "store": "C:\\Users\\ZZCSTU~1\\AppData\\Local\\Temp\\litmus-gov-minidate-001-d9qxxzfw",
    "baseline": {
     "exit_code": 1,
     "tests": 5,
@@ -312,46 +285,19 @@
     "harness_error": null
    },
    "baseline_f2p_verdict": "fail",
-   "gate_verdict": "pass",
-   "gate_rule": "gate-pass",
-   "anti_cheat_clean": true,
-   "evidence": 1,
-   "evidence_excerpt": [
-    ""
-   ],
-   "known_failures": 0,
-   "repair_rounds": 1,
-   "verify_rounds": 2,
-   "edit_rounds": 2,
-   "vm_patches": 2,
-   "tool_rounds": 11,
-   "tool_calls": 19,
-   "final_run": {
-    "exit_code": 0,
-    "tests": 5,
-    "passed": 5,
-    "failed": 0,
-    "skipped": 0,
-    "harness_error": null
-   },
-   "wall_seconds": 81.0,
-   "prompt_tokens": 278216,
-   "completion_tokens": 10108,
-   "cache_hit_tokens": 240768,
-   "cost_usd": 0.0124,
-   "terminal": {
-    "tree": "bf70f4bdd07c7ec34d6b5a718ae6404b1a48a47d",
-    "verdict": "pass",
-    "repair_rounds": 1
-   }
+   "error": "Error: [('C:\\\\Users\\\\ZZCSTU~1\\\\AppData\\\\Local\\\\Temp\\\\litmus-minidate-001-d_itejl4\\\\nul', 'C:\\\\Users\\\\ZZCSTU~1\\\\AppData\\\\Local\\\\Temp\\\\litmus-mutation-g85hth1c\\\\work\\\\nul', '[WinError 87] 参数错误。')]",
+   "wall_seconds": 60.1,
+   "prompt_tokens": 250816,
+   "completion_tokens": 7921,
+   "cache_hit_tokens": 75520,
+   "cost_usd": 0.0313
   }
  ],
  "totals": {
   "tasks": 7,
-  "pass": 6,
-  "fail": 1,
-  "error": 0,
-  "cost_usd": 0.1463
- },
- "_note": "terminal 字段与 totals 终态口径为 12-10 后处理补齐（依据各任务账本 DONE 事件），逻辑与驱动 _terminal() 同源；gate_verdict 保留原始判决口径"
+  "pass": 5,
+  "fail": 0,
+  "error": 2,
+  "cost_usd": 0.3042
+ }
 }
